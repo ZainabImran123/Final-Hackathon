@@ -1,0 +1,22 @@
+validation umra@gmail.com format
+
+verification  ownership
+
+Authentication register
+ 
+Authorization roles
+
+
+umra
+umra@gmail.com
+
+umra1
+umra1@gmail.com
+
+umra
+umra2@gmail.com
+
+MONGODB_URI =mongodb+srv://umrabadar55_db_user:K3Essl9YJbq4QjZh@cluster0.wgpc8ok.mongodb.net/user
+JWT_SECRET =SMIT
+IMAGEKIT_PRIVATE_KEY= private_ne1A2dhE4uX+H3FkwBPB++XWPdc=
+FRONTEND_URL=http://localhost:5173
