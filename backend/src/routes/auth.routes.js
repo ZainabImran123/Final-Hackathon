@@ -7,6 +7,7 @@ import {
     logoutUser,
     loginWithGoogle,
     getCurrentUser,
+    updateProfile,
 } from "../controllers/auth.controller.js";
 import { authenticateToken } from "../middlewares/auth.middleware.js";
 import { canSignIn } from "../services/account-access.js";
@@ -25,6 +26,7 @@ router.post("/login", loginUser);
 router.post("/google", loginWithGoogle);
 router.post("/logout", logoutUser);
 router.get("/me", authenticateToken, getCurrentUser);
+router.patch("/profile", authenticateToken, updateProfile);
 
 router.get(
     "/google",

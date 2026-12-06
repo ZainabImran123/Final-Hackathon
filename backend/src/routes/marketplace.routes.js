@@ -754,6 +754,77 @@ router.get("/admin/providers", authenticateToken, requireRole("admin"), async (r
     })
 })
 
+router.post("/admin/providers", authenticateToken, requireRole("admin"), async (req, res) => {
+    const rawName = typeof req.body?.username === "string"
+        ? req.body.username.trim()
+        : typeof req.body?.name === "string"
+            ? req.body.name.trim()
+            : ""
+    const username = rawName
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, "_")
+        .replace(/^[._-]+|[._-]+$/g, "")
+        .slice(0, 30)
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : ""
+    const password = typeof req.body?.password === "string" ? req.body.password : ""
+    const phone = typeof req.body?.phone === "string" ? req.body.phone.trim() : ""
+    const city = typeof req.body?.city === "string" ? req.body.city.trim() : ""
+    const rawCategories = Array.isArray(req.body?.serviceCategories)
+        ? req.body.serviceCategories
+        : typeof req.body?.serviceCategory === "string"
+            ? [req.body.serviceCategory]
+            : ["Home", "Health"]
+    const categories = [...new Set(rawCategories.filter((item) => ["Home", "Health"].includes(item)))]
+
+    if (!/^[a-zA-Z0-9._-]{3,30}$/.test(username)
+        || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+        || password.length < 8
+        || !/^[+0-9 ()-]{7,30}$/.test(phone)
+        || !city
+        || city.length > 80
+        || !categories.length) {
+        return res.status(400).json({ message: "Enter a valid provider name, email, password, phone, city, and service category." })
+    }
+
+    const existingUser = await userModel.findOne({ $or: [{ username }, { email }] }).lean()
+    if (existingUser) {
+        return res.status(409).json({ message: "An account with that username or email already exists." })
+    }
+
+    let provider
+    let profile
+    try {
+        provider = await userModel.create({
+            username,
+            email,
+            password: await bcrypt.hash(password, 10),
+            role: "provider",
+            accountStatus: "approved"
+        })
+        profile = await ProviderProfile.create({
+            userId: provider._id,
+            serviceCategories: categories,
+            phone,
+            city,
+            verificationStatus: "verified",
+            verifiedAt: new Date()
+        })
+        await notifyUser(provider._id, "Your provider account is ready", "You can now submit services for administrator approval.")
+        return res.status(201).json({
+            provider: {
+                ...profile.toObject(),
+                userId: { _id: provider._id, username: provider.username, email: provider.email }
+            }
+        })
+    } catch (error) {
+        if (profile) await ProviderProfile.deleteOne({ _id: profile._id })
+        if (provider) await userModel.deleteOne({ _id: provider._id })
+        if (error?.code === 11000) return res.status(409).json({ message: "An account with that username or email already exists." })
+        if (error?.name === "ValidationError") return res.status(400).json({ message: error.message })
+        throw error
+    }
+})
+
 router.get("/admin/services", authenticateToken, requireRole("admin"), async (_req, res) => {
     const services = await Service.find().sort({ createdAt: -1 }).populate("providerId", "username email").lean()
     return res.json({ services })
@@ -768,7 +839,7 @@ router.patch("/admin/services/:id/status", authenticateToken, requireRole("admin
         { _id: req.params.id, status: "pending" },
         { $set: { status } },
         { new: true, runValidators: true }
-    )
+    ).populate("providerId", "username email")
     if (!service) return res.status(404).json({ message: "Pending service request not found." })
     await notifyUser(
         service.providerId,

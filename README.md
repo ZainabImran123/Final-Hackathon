@@ -11,7 +11,7 @@ Sahulat is a MERN marketplace for booking home and health services. Customers re
    npm.cmd --prefix frontend install
    ```
 
-2. Copy `backend/.env.example` to `backend/.env`, set `JWT_SECRET` to a long random value, set `MONGODB_URI` to your MongoDB connection string, and configure `ADMIN_EMAIL`. The example uses a local database named `sahulat` and API port `5000`.
+2. Copy `backend/.env.example` to `backend/.env`, set `JWT_SECRET` to a long random value, set `MONGODB_URI` to your MongoDB connection string, and configure `ADMIN_EMAIL` plus `ADMIN_PASSWORD_HASH`. The admin password must be stored as a bcrypt hash, not plaintext. The example uses a local database named `sahulat` and API port `5000`.
 
 3. Copy `frontend/.env.example` to `frontend/.env`. The default API URL points to `http://localhost:5000`.
 
@@ -27,12 +27,12 @@ Sahulat is a MERN marketplace for booking home and health services. Customers re
 ## Marketplace roles
 
 - **Customer:** self-register; the account remains pending until approved by the administrator. Approved customers browse administrator-approved services, book them, and have the price deducted immediately from their simulated wallet. Customers can top up their wallet, follow status changes, and rate completed bookings.
-- **Provider:** self-register; the account remains pending until approved by the administrator. Verified providers submit services and prices for administrator approval, submit private verification documents, accept their own jobs, and review customer feedback.
-- **Admin:** one configured administrator reviews customer/provider account requests, provider verification documents, and provider-submitted services; monitors booking/category charts; and exports filtered bookings as CSV.
+- **Provider:** provider accounts are created by the administrator. Providers submit services and prices for separate administrator approval, accept their own jobs, and review customer feedback.
+- **Admin:** one configured administrator reviews customer account requests, creates provider accounts, approves provider-submitted services, monitors booking/category charts, and exports filtered bookings as CSV.
 
-Public registration only allows customer or provider accounts. Admin approval and rejection are checked by the backend; rejected accounts cannot sign in. The backend checks roles and ownership on protected endpoints; client-side navigation is only a usability layer. The configured admin email is **not** sufficient to create an admin account by itself.
+Public registration only creates customer accounts; provider accounts can only be created by an authenticated administrator. The configured admin can be provisioned by registering or signing in with the exact configured email and matching `ADMIN_PASSWORD_HASH`; an email match alone never grants admin access. Admin approval and rejection are checked by the backend; rejected accounts cannot sign in. The backend checks roles and ownership on protected endpoints; client-side navigation is only a usability layer.
 
-Set `ADMIN_EMAIL` to the single admin email. For local demo setup, the seed script creates that admin and will never overwrite its password or silently replace a different existing administrator. Alternatively, create the first admin through the protected bootstrap flow with `ADMIN_BOOTSTRAP_INVITE`; the server only accepts the configured `ADMIN_EMAIL` and enforces a single admin account. Never hard-code a production password in source code. If a password has been shared in chat or another public place, rotate it before deployment.
+Set `ADMIN_EMAIL` and `ADMIN_PASSWORD_HASH` in the local environment to configure the single administrator. Generate the hash locally with the installed `bcryptjs` package and keep the original password out of source control. The admin bootstrap rejects attempts to create a second administrator or sign up with the configured email using a different password. The legacy one-time `ADMIN_BOOTSTRAP_INVITE` flow remains available. Never hard-code a production password in source code. If a password has been shared in chat or another public place, rotate it before deployment.
 
 ## Data and payments
 

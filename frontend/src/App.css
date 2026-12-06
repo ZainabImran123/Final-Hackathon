@@ -115,7 +115,10 @@ button { color: inherit; }
 .notification-count { position: absolute; top: 1px; right: 0; display: grid; min-width: 16px; height: 16px; place-items: center; border: 2px solid #fff; border-radius: 99px; padding: 0 3px; background: #db765f; color: #fff; font-size: 8px; font-weight: 700; }
 .profile-chip { display: flex; align-items: center; gap: 8px; color: #526258; font-size: 10px; font-weight: 600; }
 .avatar { display: grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border-radius: 50%; background: #e6f2e7; color: var(--green); font-size: 11px; font-weight: 700; }
-.profile-chip > button { border: 0; background: transparent; color: #8a968e; cursor: pointer; font-size: 14px; transform: rotate(45deg); }
+.profile-chip > button { border: 0; background: transparent; color: #68786e; cursor: pointer; font-size: 9px; font-weight: 700; white-space: nowrap; }
+.profile-chip > .profile-action:hover { color: var(--green); }
+.profile-chip > .signout-button { border: 1px solid #e6ebe5; border-radius: 7px; padding: 8px 10px; color: #9a5d52; transition: background .18s ease, border-color .18s ease; }
+.profile-chip > .signout-button:hover { border-color: #eed4ce; background: #fcf3f1; }
 .notification-panel { position: fixed; z-index: 20; top: 63px; right: max(calc((100vw - 1180px) / 2), 4vw); width: min(360px, calc(100vw - 28px)); max-height: 75vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 14px; padding: 16px; background: #fff; box-shadow: 0 22px 60px rgb(39 56 44 / 15%); }
 .panel-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .panel-heading .eyebrow { margin-bottom: 3px; }
@@ -214,6 +217,7 @@ button { color: inherit; }
 .booking-timeline-copy time { grid-column: 2; }
 .review-submitted { grid-column: 1 / -1; color: #b27b32; font-size: 8px; white-space: nowrap; }
 .swal-form-label { display: block; margin: 8px 0 0; color: #526258; font-size: 12px; font-weight: 700; text-align: left; }
+.swal-profile-form .swal2-input { width: calc(100% - 1em); margin: 7px .5em 12px; }
 .empty-state { display: grid; min-height: 185px; align-content: center; justify-items: center; padding: 24px; text-align: center; }
 .empty-state > span { display: grid; width: 39px; height: 39px; place-items: center; border-radius: 50%; background: #eff6ee; color: #4c9565; font-size: 18px; }
 .empty-state h3 { margin: 13px 0 5px; color: #405447; font: 700 13px var(--serif); }
@@ -258,6 +262,8 @@ button { color: inherit; }
 .provider-feedback small { color: var(--muted); font-size: 8px; }
 .review-stars { color: #c28b38; font-size: 11px; white-space: nowrap; }
 .provider-form { display: grid; gap: 15px; padding-top: 15px; }
+.admin-provider-form { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; padding-top: 0; }
+.admin-provider-form > button { justify-self: start; }
 .provider-form fieldset { margin: 0; border: 0; padding: 0; }
 .provider-form legend { margin-bottom: 10px; color: #68786e; font-size: 10px; font-weight: 600; }
 .checkbox-options { display: flex; gap: 9px; }
@@ -384,6 +390,9 @@ button { color: inherit; }
   .nav-item { color: #a2b0a5; }
   .nav-item:hover, .nav-item.active { color: #93c99e; }
   .icon-button, .profile-chip { color: #bdc9bf; }
+  .profile-chip > button { color: #bdc9bf; }
+  .profile-chip > .signout-button { border-color: #46554a; color: #e1a79d; }
+  .profile-chip > .signout-button:hover { border-color: #704d47; background: #382a27; }
   .icon-button:hover { background: #29372d; }
   .notification-count { border-color: #19241d; }
   .avatar { background: #2b4432; color: #a2d0aa; }
@@ -477,6 +486,8 @@ button { color: inherit; }
   .nav-item { flex: 0 0 auto; }
   .header-actions { margin-left: auto; }
   .profile-chip > span:nth-child(2) { display: none; }
+  .profile-chip { gap: 5px; }
+  .profile-chip > .signout-button { padding: 7px; }
   .page-content { width: 92%; padding-top: 22px; }
   .welcome-banner { min-height: 235px; padding: 25px 6%; }
   .welcome-copy { max-width: 70%; }
@@ -487,6 +498,7 @@ button { color: inherit; }
   .section-heading h2 { font-size: 21px; }
   .service-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .two-column-layout { grid-template-columns: 1fr; gap: 0; }
+  .admin-provider-form { grid-template-columns: 1fr; }
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .admin-chart-grid { grid-template-columns: 1fr; }
 }

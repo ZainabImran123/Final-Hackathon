@@ -54,6 +54,16 @@ function alertError(error) {
   })
 }
 
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character])
+}
+
 function App() {
   const shouldReduceMotion = useReducedMotion()
   const [theme, setTheme] = useState(() => {
@@ -63,7 +73,6 @@ function App() {
   })
   const [user, setUser] = useState(null)
   const [authMode, setAuthMode] = useState('login')
-  const [accountRole, setAccountRole] = useState('customer')
   const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -98,6 +107,7 @@ function App() {
   const [providerCity, setProviderCity] = useState('')
   const [providerBio, setProviderBio] = useState('')
   const [providerCategories, setProviderCategories] = useState(['Home'])
+  const [newProvider, setNewProvider] = useState({ username: '', email: '', password: '', phone: '', city: '', category: 'Home' })
   const [serviceName, setServiceName] = useState('')
   const [serviceCategory, setServiceCategory] = useState('Home')
   const [serviceDescription, setServiceDescription] = useState('')
@@ -253,7 +263,7 @@ function App() {
     try {
       const registering = authMode === 'register'
       const payload = {
-        ...(registering ? { username, role: accountRole } : {}),
+        ...(registering ? { username } : {}),
         email,
         password,
       }
@@ -263,6 +273,17 @@ function App() {
       const result = await apiRequest(endpoint, { method: 'POST', body: JSON.stringify(payload) })
       setPassword('')
       if (registering) {
+        if (result.user) {
+          setUser(result.user)
+          setTab(result.user.role === 'admin' ? 'overview' : 'discover')
+          await Swal.fire({
+            icon: 'success',
+            title: 'Administrator account ready',
+            text: 'Welcome to your Sahulat dashboard.',
+            confirmButtonColor: '#18784e',
+          })
+          return
+        }
         await Swal.fire({
           icon: 'success',
           title: 'Request sent for approval',
@@ -293,6 +314,16 @@ function App() {
   }
 
   const logout = async () => {
+    const confirmation = await Swal.fire({
+      title: 'Sign out of Sahulat?',
+      text: 'You can sign back in whenever you are ready.',
+      icon: 'question',
+      showCancelButton: true,
+      confirmButtonText: 'Sign out',
+      cancelButtonText: 'Stay signed in',
+      confirmButtonColor: '#18784e',
+    })
+    if (!confirmation.isConfirmed) return
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' })
       setUser(null)
@@ -300,17 +331,87 @@ function App() {
       setServices([])
       setProviderServices([])
       setAdminServices([])
+      setWallet({ balance: 0, transactions: [] })
+      setProfile(null)
       setNotifications([])
       setUnreadCount(0)
       setProviderReviews([])
       setProviderRating({ count: 0, average: 0 })
       setProviderProfiles([])
+      setAccountRequests([])
+      setProviderDocuments([])
       setAdminMetrics(null)
       setAdminCharts({ monthlyBookings: [], categoryBookings: [] })
       providerProfileInitialized.current = false
       setTab('discover')
+      setAuthMode('login')
+      setEmail('')
+      setPassword('')
     } catch (error) {
       alertError(error)
+    }
+  }
+
+  const editProfile = async () => {
+    const form = window.document.createElement('div')
+    form.className = 'swal-profile-form'
+    form.innerHTML = `<label class="swal-form-label" for="profile-username">Name</label><input id="profile-username" class="swal2-input" maxlength="30" value="${escapeHtml(user.username)}"><label class="swal-form-label" for="profile-email">Email address</label><input id="profile-email" class="swal2-input" type="email" value="${escapeHtml(user.email)}">`
+    const { value: updatedProfile } = await Swal.fire({
+      title: 'Edit your profile',
+      html: form,
+      showCancelButton: true,
+      confirmButtonText: 'Save changes',
+      confirmButtonColor: '#18784e',
+      preConfirm: () => {
+        const nextUsername = window.document.getElementById('profile-username')?.value?.trim() || ''
+        const nextEmail = window.document.getElementById('profile-email')?.value?.trim() || ''
+        if (!/^[a-zA-Z0-9._-]{3,30}$/.test(nextUsername)) {
+          Swal.showValidationMessage('Use 3–30 letters, numbers, dots, underscores, or hyphens for your name.')
+          return undefined
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+          Swal.showValidationMessage('Enter a valid email address.')
+          return undefined
+        }
+        return { username: nextUsername, email: nextEmail }
+      },
+    })
+    if (!updatedProfile) return
+    try {
+      const { user: updatedUser } = await apiRequest('/api/auth/profile', {
+        method: 'PATCH',
+        body: JSON.stringify(updatedProfile),
+      })
+      setUser(updatedUser)
+      await Swal.fire({ icon: 'success', title: 'Profile updated', confirmButtonColor: '#18784e' })
+    } catch (error) {
+      alertError(error)
+    }
+  }
+
+  const createProvider = async (event) => {
+    event.preventDefault()
+    setLoading(true)
+    try {
+      const { provider } = await apiRequest('/api/admin/providers', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...newProvider,
+          serviceCategories: [newProvider.category],
+        }),
+      })
+      setProviderProfiles((items) => [provider, ...items])
+      setNewProvider({ username: '', email: '', password: '', phone: '', city: '', category: 'Home' })
+      await Swal.fire({
+        icon: 'success',
+        title: 'Provider account created',
+        text: 'They can now submit services for administrator approval.',
+        confirmButtonColor: '#18784e',
+      })
+    } catch (error) {
+      alertError(error)
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -671,7 +772,7 @@ function App() {
               <p className="eyebrow green-eyebrow">{isRegister ? 'A FRESH START' : 'WELCOME HOME'}</p>
               <h2>{isRegister ? 'Let’s get you started.' : 'The little things, handled.'}</h2>
               <p className="auth-intro">{isRegister ? 'Create your free Sahulat account in just a moment.' : 'Sign in to book a service, follow your booking and make yourself at home.'}</p>
-              {isRegister && <p className="auth-approval-note">Every customer and provider account is reviewed by the Sahulat administrator before access is enabled.</p>}
+              {isRegister && <p className="auth-approval-note">Customer accounts are reviewed before access. Provider accounts are created by the Sahulat administrator.</p>}
               {oauthNotice && <p className="auth-signin-notice" role="status">{oauthNotice}</p>}
               <motion.form
                 onSubmit={runAuth}
@@ -684,15 +785,6 @@ function App() {
                   <motion.label className="form-field full-field" variants={slideUp}>
                     <span>Your name</span>
                     <input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" minLength={3} maxLength={30} placeholder="e.g. Ayesha Khan" required />
-                  </motion.label>
-                )}
-                {isRegister && (
-                  <motion.label className="form-field full-field" variants={slideUp}>
-                    <span>I’m joining as</span>
-                    <select value={accountRole} onChange={(event) => setAccountRole(event.target.value)}>
-                      <option value="customer">A customer</option>
-                      <option value="provider">A service provider</option>
-                    </select>
                   </motion.label>
                 )}
                 <motion.label className="form-field full-field" variants={slideUp}>
@@ -791,7 +883,7 @@ function App() {
           <button className="icon-button notification-button" aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ''}`} aria-expanded={showNotifications} aria-controls="notifications-panel" onClick={() => setShowNotifications((show) => !show)}>
             <span className="bell-icon" aria-hidden="true" />{unreadCount > 0 && <span className="notification-count" aria-live="polite">{unreadCount > 9 ? '9+' : unreadCount}</span>}
           </button>
-          <div className="profile-chip"><span className="avatar">{user.username?.slice(0, 1).toUpperCase()}</span><span>{user.username}</span><button aria-label="Sign out" onClick={logout}>↗</button></div>
+          <div className="profile-chip"><span className="avatar">{user.username?.slice(0, 1).toUpperCase()}</span><span>{user.username}</span><button className="profile-action" type="button" onClick={editProfile}>Edit profile</button><button className="signout-button" type="button" onClick={logout}>Sign out</button></div>
         </div>
       </motion.header>
 
@@ -863,7 +955,7 @@ function App() {
                   <div className="service-card-bottom"><span><strong>{money(service.price)}</strong><small> · {service.duration}</small></span><button className="round-arrow" aria-label={`Book ${service.name}`} onClick={() => { setSelectedService(service); const start = localDateTimeNow(); setBookingDate(start); setMinimumBookingDate(start); setBookingAddress('') }}>↗</button></div>
                 </motion.article>
               ))}
-              {!filteredServices.length && <div className="empty-state"><span>⌕</span><h3>No matching services</h3><p>Try a different search or category.</p></div>}
+              {!filteredServices.length && <div className="empty-state"><span>⌕</span><h3>No services available yet</h3><p>Providers must be approved and each service must be approved by an administrator before it appears here.</p></div>}
             </Reveal>
             <div className="help-strip"><span className="help-heart">♡</span><span><strong>Good service should feel good.</strong><small>Every provider is reviewed by our team before they can accept a job.</small></span><span className="strip-decoration">SAHULAT · 2026</span></div>
           </>
@@ -1023,6 +1115,21 @@ function App() {
               </article>
             ))}</div> : <EmptyState title="No account requests." message="New customer and provider sign-ups will appear here for review." />}
           </section>
+        )}
+
+        {tab === 'providers' && isAdmin && (
+          <motion.section className="content-card" initial={shouldReduceMotion ? false : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease: 'easeOut' }}>
+            <div className="card-title-row"><div><h3>Add a provider</h3><p>Create an approved provider account. They can submit services for separate admin approval.</p></div></div>
+            <form className="provider-form admin-provider-form" onSubmit={createProvider}>
+              <label className="form-field"><span>Provider name</span><input value={newProvider.username} onChange={(event) => setNewProvider((provider) => ({ ...provider, username: event.target.value }))} minLength={3} maxLength={30} required /></label>
+              <label className="form-field"><span>Email address</span><input type="email" value={newProvider.email} onChange={(event) => setNewProvider((provider) => ({ ...provider, email: event.target.value }))} required /></label>
+              <label className="form-field"><span>Initial password</span><input type="password" value={newProvider.password} onChange={(event) => setNewProvider((provider) => ({ ...provider, password: event.target.value }))} minLength={8} required /></label>
+              <label className="form-field"><span>Phone number</span><input value={newProvider.phone} onChange={(event) => setNewProvider((provider) => ({ ...provider, phone: event.target.value }))} placeholder="+92 300 1234567" required /></label>
+              <label className="form-field"><span>City</span><input value={newProvider.city} onChange={(event) => setNewProvider((provider) => ({ ...provider, city: event.target.value }))} required /></label>
+              <label className="form-field"><span>Service category</span><select value={newProvider.category} onChange={(event) => setNewProvider((provider) => ({ ...provider, category: event.target.value }))}><option value="Home">Home</option><option value="Health">Health</option></select></label>
+              <button className="primary-button" type="submit" disabled={loading}>{loading ? 'Creating account…' : '＋ Create provider'}</button>
+            </form>
+          </motion.section>
         )}
 
         {tab === 'providers' && isAdmin && (
