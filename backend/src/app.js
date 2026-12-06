@@ -15,9 +15,10 @@ if (!process.env.JWT_SECRET) {
 
 const app = express();
 
-const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
-    .split(",")
-    .map((origin) => origin.trim());
+const allowedOrigins = [...new Set([
+    ...(process.env.CLIENT_ORIGINS || process.env.CLIENT_URL || "http://localhost:5173").split(",").map((origin) => origin.trim()),
+    "https://final-hackathon-three-mu.vercel.app"
+])];
 
 app.use(cors({
     origin(origin, callback) {

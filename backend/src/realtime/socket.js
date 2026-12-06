@@ -4,9 +4,10 @@ import jwt from "jsonwebtoken"
 let io
 
 export function initializeRealtime(server) {
-    const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
-        .split(",")
-        .map((origin) => origin.trim())
+    const allowedOrigins = [...new Set([
+        ...(process.env.CLIENT_ORIGINS || process.env.CLIENT_URL || "http://localhost:5173").split(",").map((origin) => origin.trim()),
+        "https://final-hackathon-three-mu.vercel.app"
+    ])]
 
     io = new Server(server, {
         cors: { origin: allowedOrigins, credentials: true }

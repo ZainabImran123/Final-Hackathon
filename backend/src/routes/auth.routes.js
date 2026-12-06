@@ -12,7 +12,7 @@ import { authenticateToken } from "../middlewares/auth.middleware.js";
 import { canSignIn } from "../services/account-access.js";
 
 const router = express.Router();
-const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
+const clientUrl = process.env.CLIENT_URL || "https://final-hackathon-three-mu.vercel.app";
 const googleConfigured = (req, res, next) => {
     if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET || !process.env.GOOGLE_CALLBACK_URL) {
         return res.status(503).json({ message: "Google sign-in is not configured on the server yet." });
