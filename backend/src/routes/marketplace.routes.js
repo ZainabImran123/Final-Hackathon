@@ -5,6 +5,7 @@ import mongoose from "mongoose"
 import bcrypt from "bcryptjs"
 import userModel from "../models/users.model.js"
 import Booking from "../models/booking.model.js"
+import Service from "../models/service.model.js"
 import ProviderProfile from "../models/provider-profile.model.js"
 import ProviderDocument from "../models/provider-document.model.js"
 import Notification from "../models/notification.model.js"
@@ -34,17 +35,6 @@ function documentMatchesMime(file) {
     return false
 }
 
-const services = [
-    { id: "home-cleaning", name: "Home cleaning", category: "Home", description: "A thoughtful reset for your home, from top to bottom.", price: 2500, duration: "2–3 hours", icon: "✦", color: "mint" },
-    { id: "plumbing", name: "Plumbing", category: "Home", description: "Reliable repairs for leaks, taps, drains and more.", price: 1800, duration: "1–2 hours", icon: "⌁", color: "blue" },
-    { id: "electrician", name: "Electrician", category: "Home", description: "Certified help for safe electrical repairs and fittings.", price: 2200, duration: "1–2 hours", icon: "ϟ", color: "yellow" },
-    { id: "ac-repair", name: "AC repair", category: "Home", description: "Cooling care, maintenance and repairs when you need them.", price: 3500, duration: "1–2 hours", icon: "❋", color: "blue" },
-    { id: "doctor", name: "Doctor at home", category: "Health", description: "A qualified doctor, bringing reassuring care to your door.", price: 5000, duration: "45 minutes", icon: "＋", color: "rose" },
-    { id: "nursing", name: "Home nursing", category: "Health", description: "Compassionate, professional support for everyday recovery.", price: 4000, duration: "2 hours", icon: "♡", color: "rose" },
-    { id: "physiotherapy", name: "Physiotherapy", category: "Health", description: "Personalized movement and rehabilitation support at home.", price: 3500, duration: "1 hour", icon: "↗", color: "mint" },
-    { id: "lab-test", name: "Lab tests", category: "Health", description: "Convenient sample collection and trusted diagnostics.", price: 2000, duration: "30 minutes", icon: "◉", color: "yellow" }
-]
-
 const statusLabels = {
     requested: "requested",
     accepted: "accepted",
@@ -59,22 +49,61 @@ function hash(value) {
 }
 
 function safeUser(user) {
-    return {
+    const result = {
         _id: user._id,
         username: user.username,
         email: user.email,
         role: user.role === "user" ? "customer" : user.role,
         accountStatus: user.accountStatus || "approved",
-        walletBalance: user.walletBalance ?? 0
+    }
+    if (result.role === "customer") result.walletBalance = user.walletBalance ?? 0
+    return result
+}
+
+async function notifyUser(userId, title, message, bookingId = null, accountId = null, serviceId = null) {
+    return Notification.create({ userId, title, message, bookingId, accountId, serviceId })
+}
+
+function publicService(service) {
+    return {
+        id: service._id.toString(),
+        name: service.name,
+        category: service.category,
+        description: service.description,
+        price: service.price,
+        duration: service.duration,
+        color: service.category === "Health" ? "rose" : "mint"
     }
 }
 
-async function notifyUser(userId, title, message, bookingId = null, accountId = null) {
-    return Notification.create({ userId, title, message, bookingId, accountId })
-}
+async function refundCancelledBooking(booking) {
+    const idempotencyKey = `booking-refund:${booking._id}`
+    let user = await userModel.findOneAndUpdate(
+        { _id: booking.customerId, "walletOperations.idempotencyKey": { $ne: idempotencyKey } },
+        {
+            $inc: { walletBalance: booking.amount },
+            $push: { walletOperations: { idempotencyKey, type: "booking_refund", amount: booking.amount, bookingId: booking._id } }
+        },
+        { new: true }
+    )
+    if (!user) {
+        user = await userModel.findById(booking.customerId).select("walletOperations")
+        const operation = user?.walletOperations.find((item) => item.idempotencyKey === idempotencyKey)
+        if (!operation || operation.type !== "booking_refund" || operation.amount !== booking.amount || operation.bookingId?.toString() !== booking._id.toString()) {
+            throw new Error("Could not safely refund the cancelled booking.")
+        }
+    }
 
-function getService(id) {
-    return services.find((service) => service.id === id)
+    await WalletTransaction.findOneAndUpdate(
+        { userId: booking.customerId, idempotencyKey },
+        { $setOnInsert: { bookingId: booking._id, type: "booking_refund", amount: booking.amount, status: "completed", description: `Refund · ${booking.bookingNumber}` } },
+        { new: true, upsert: true }
+    )
+    return Booking.findOneAndUpdate(
+        { _id: booking._id, status: "cancelled", paymentStatus: "paid" },
+        { $set: { paymentStatus: "refunded" } },
+        { new: true }
+    )
 }
 
 function validKey(value) {
@@ -145,7 +174,11 @@ router.post("/auth/register-admin", async (req, res) => {
     }
 })
 
-router.get("/services", (req, res) => res.json({ services }))
+router.get("/services", authenticateToken, requireRole("customer", "user"), async (_req, res) => {
+    const verifiedProviders = await ProviderProfile.find({ verificationStatus: "verified" }).distinct("userId")
+    const services = await Service.find({ status: "approved", providerId: { $in: verifiedProviders } }).sort({ createdAt: -1 }).lean()
+    return res.json({ services: services.map(publicService) })
+})
 
 router.get("/dashboard", authenticateToken, async (req, res) => {
     const userId = req.user.id
@@ -168,29 +201,126 @@ router.get("/dashboard", authenticateToken, async (req, res) => {
 })
 
 router.post("/bookings", authenticateToken, requireRole("customer", "user"), async (req, res) => {
-    const service = getService(req.body?.serviceId)
+    const idempotencyKey = req.get("Idempotency-Key")
     const scheduledAt = new Date(req.body?.scheduledAt)
     const address = typeof req.body?.address === "string" ? req.body.address.trim() : ""
     const notes = typeof req.body?.notes === "string" ? req.body.notes.trim() : ""
-    if (!service || !Number.isFinite(scheduledAt.getTime()) || scheduledAt <= new Date() || !address || address.length > 300 || notes.length > 1000) {
+    if (!validKey(idempotencyKey) || !mongoose.isValidObjectId(req.body?.serviceId) || !Number.isFinite(scheduledAt.getTime()) || scheduledAt <= new Date() || !address || address.length > 300 || notes.length > 1000) {
         return res.status(400).json({ message: "Choose a service and a future time, then enter a valid service address." })
     }
-    const bookingNumber = `SH-${Date.now().toString().slice(-8)}-${randomBytes(2).toString("hex").toUpperCase()}`
-    const booking = await Booking.create({
-        bookingNumber,
-        customerId: req.user.id,
-        serviceId: service.id,
-        serviceName: service.name,
-        category: service.category,
-        amount: service.price,
-        scheduledAt,
-        address,
-        notes,
-        history: [{ status: "requested", actorId: req.user.id, actorRole: "customer", note: "Booking requested." }]
-    })
-    const providers = await ProviderProfile.find({ verificationStatus: "verified", serviceCategories: service.category }).select("userId").lean()
-    await Promise.all(providers.map((provider) => notifyUser(provider.userId, "A new service request", `${service.name} is available in your area.`, booking._id)))
-    return res.status(201).json({ booking: publicBooking(booking) })
+    const previousOperationUser = await userModel.findOne({
+        _id: req.user.id,
+        "walletOperations.idempotencyKey": idempotencyKey
+    }).select("walletOperations")
+    const previousOperation = previousOperationUser?.walletOperations.find((item) => item.idempotencyKey === idempotencyKey)
+    if (previousOperation) {
+        const previousBooking = previousOperation.type === "booking_payment"
+            ? await Booking.findOne({ _id: previousOperation.bookingId, customerId: req.user.id, paymentKey: idempotencyKey })
+            : null
+        if (
+            !previousBooking
+            || previousOperation.amount !== previousBooking.amount
+            || previousBooking.serviceId !== req.body.serviceId
+            || previousBooking.scheduledAt.getTime() !== scheduledAt.getTime()
+            || previousBooking.address !== address
+            || previousBooking.notes !== notes
+        ) return res.status(409).json({ message: "This idempotency key was already used for another wallet action or booking." })
+    }
+
+    let booking = await Booking.findOne({ customerId: req.user.id, paymentKey: idempotencyKey })
+    if (booking) {
+        if (
+            booking.serviceId !== req.body.serviceId
+            || booking.scheduledAt.getTime() !== scheduledAt.getTime()
+            || booking.address !== address
+            || booking.notes !== notes
+        ) return res.status(409).json({ message: "This idempotency key was already used for a different booking." })
+    } else {
+        const service = await Service.findOne({ _id: req.body.serviceId, status: "approved" }).lean()
+        if (!service || !(await ProviderProfile.exists({ userId: service.providerId, verificationStatus: "verified" }))) {
+            return res.status(404).json({ message: "That service is no longer available." })
+        }
+        try {
+            booking = await Booking.create({
+                bookingNumber: `SH-${Date.now().toString().slice(-8)}-${randomBytes(2).toString("hex").toUpperCase()}`,
+                customerId: req.user.id,
+                providerId: service.providerId,
+                serviceId: service._id.toString(),
+                serviceName: service.name,
+                category: service.category,
+                amount: service.price,
+                scheduledAt,
+                address,
+                notes,
+                paymentStatus: "processing",
+                paymentKey: idempotencyKey,
+                history: [{ status: "requested", actorId: req.user.id, actorRole: "customer", note: "Booking requested." }]
+            })
+        } catch (error) {
+            if (error?.code !== 11000) throw error
+            booking = await Booking.findOne({ customerId: req.user.id, paymentKey: idempotencyKey })
+            if (!booking) throw error
+            if (booking.serviceId !== req.body.serviceId || booking.scheduledAt.getTime() !== scheduledAt.getTime() || booking.address !== address || booking.notes !== notes) {
+                return res.status(409).json({ message: "This idempotency key was already used for a different booking." })
+            }
+        }
+    }
+
+    if (previousOperation && (previousOperation.type !== "booking_payment" || previousOperation.amount !== booking.amount || previousOperation.bookingId?.toString() !== booking._id.toString())) {
+        return res.status(409).json({ message: "This idempotency key was already used for another wallet action." })
+    }
+    if (booking.paymentStatus === "paid" && !previousOperation) {
+        return res.status(409).json({ message: "The booking is marked paid but its wallet operation could not be found. Contact support." })
+    }
+
+    if (booking.paymentStatus !== "paid" && !previousOperation) {
+        const chargedUser = await userModel.findOneAndUpdate(
+            {
+                _id: req.user.id,
+                role: { $in: ["customer", "user"] },
+                accountStatus: "approved",
+                walletBalance: { $gte: booking.amount },
+                "walletOperations.idempotencyKey": { $ne: idempotencyKey }
+            },
+            {
+                $inc: { walletBalance: -booking.amount },
+                $push: { walletOperations: { idempotencyKey, type: "booking_payment", amount: booking.amount, bookingId: booking._id } }
+            },
+            { new: true }
+        )
+        if (!chargedUser) {
+            const duplicate = await userModel.findOne({ _id: req.user.id, "walletOperations.idempotencyKey": idempotencyKey }).select("walletOperations")
+            const operation = duplicate?.walletOperations.find((item) => item.idempotencyKey === idempotencyKey)
+            if (operation?.type !== "booking_payment" || operation.amount !== booking.amount || operation.bookingId?.toString() !== booking._id.toString()) {
+                await Booking.deleteOne({ _id: booking._id, paymentStatus: "processing", paymentKey: idempotencyKey })
+                const currentUser = await userModel.findById(req.user.id).select("walletBalance")
+                return res.status(currentUser ? 402 : 404).json({
+                    message: currentUser
+                        ? `Not enough wallet balance. Add Rs ${Math.max(0, booking.amount - currentUser.walletBalance)} to continue.`
+                        : "Account not found.",
+                    balance: currentUser?.walletBalance
+                })
+            }
+        }
+    }
+
+    const transaction = await WalletTransaction.findOneAndUpdate(
+        { userId: req.user.id, idempotencyKey },
+        { $setOnInsert: { bookingId: booking._id, type: "booking_payment", amount: booking.amount, status: "completed", description: `${booking.serviceName} · ${booking.bookingNumber}` } },
+        { new: true, upsert: true }
+    )
+    const paidBooking = await Booking.findOneAndUpdate(
+        { _id: booking._id, customerId: req.user.id, paymentKey: idempotencyKey, paymentStatus: "processing" },
+        { $set: { paymentStatus: "paid" } },
+        { new: true }
+    )
+    const resultBooking = paidBooking || await Booking.findOne({ _id: booking._id, customerId: req.user.id, paymentKey: idempotencyKey, paymentStatus: "paid" })
+    if (!resultBooking) return res.status(409).json({ message: "The wallet charge was recorded, but the booking is still processing. Retry this booking to finish it." })
+    if (paidBooking && resultBooking.providerId) {
+        await notifyUser(resultBooking.providerId, "New paid booking", `${resultBooking.bookingNumber} is ready for your response.`, resultBooking._id)
+    }
+    const customer = await userModel.findById(req.user.id).select("walletBalance")
+    return res.status(paidBooking ? 201 : 200).json({ booking: publicBooking(resultBooking), transaction, balance: customer?.walletBalance })
 })
 
 router.get("/bookings", authenticateToken, async (req, res) => {
@@ -267,6 +397,11 @@ router.patch("/bookings/:id/status", authenticateToken, async (req, res) => {
     }
     if (isCustomerOwner && nextStatus !== "cancelled") return res.status(403).json({ message: "Customers can only cancel their own booking." })
     if (role === "provider" && !isProviderOwner && !isProviderClaim) return res.status(403).json({ message: "This job is assigned to another provider." })
+    if (booking.status === "cancelled" && nextStatus === "cancelled" && booking.paymentStatus === "paid") {
+        const refunded = await refundCancelledBooking(booking)
+        const currentBooking = refunded || await Booking.findById(booking._id)
+        return res.json({ booking: publicBooking(currentBooking) })
+    }
     if (!bookingTransitions[booking.status]?.includes(nextStatus)) {
         return res.status(409).json({ message: `A booking cannot move from ${statusLabels[booking.status]} to ${statusLabels[nextStatus]}.` })
     }
@@ -288,7 +423,10 @@ router.patch("/bookings/:id/status", authenticateToken, async (req, res) => {
     if (isProviderClaim) update.$set.providerId = req.user.id
     const changed = await Booking.findOneAndUpdate(filter, update, { new: true, runValidators: true })
     if (!changed) return res.status(409).json({ message: "This booking changed just now. Refresh and try again." })
-    const eventNote = note || `Booking ${statusLabels[nextStatus]}.`
+    let responseBooking = changed
+    if (nextStatus === "cancelled" && changed.paymentStatus === "paid") {
+        responseBooking = await refundCancelledBooking(changed) || await Booking.findById(changed._id)
+    }
     const recipientIds = new Set([changed.customerId.toString()])
     if (changed.providerId) recipientIds.add(changed.providerId.toString())
     recipientIds.delete(req.user.id)
@@ -298,17 +436,17 @@ router.patch("/bookings/:id/status", authenticateToken, async (req, res) => {
         `${changed.serviceName} is now ${statusLabels[nextStatus]}.`,
         changed._id
     )))
-    return res.json({ booking: publicBooking(changed) })
+    return res.json({ booking: publicBooking(responseBooking) })
 })
 
-router.get("/wallet", authenticateToken, async (req, res) => {
+router.get("/wallet", authenticateToken, requireRole("customer", "user"), async (req, res) => {
     const user = await userModel.findById(req.user.id).select("walletBalance")
     if (!user) return res.status(404).json({ message: "Account not found." })
     const transactions = await WalletTransaction.find({ userId: req.user.id }).sort({ createdAt: -1 }).limit(30).lean()
     return res.json({ balance: user.walletBalance, transactions })
 })
 
-router.post("/wallet/top-up", authenticateToken, async (req, res) => {
+router.post("/wallet/top-up", authenticateToken, requireRole("customer", "user"), async (req, res) => {
     const idempotencyKey = req.get("Idempotency-Key")
     const amount = Number(req.body?.amount)
     if (!validKey(idempotencyKey) || !Number.isInteger(amount) || amount < 500 || amount > 50000) {
@@ -472,6 +610,30 @@ router.post("/provider/documents", authenticateToken, requireRole("provider"), u
     return res.status(201).json({ document: { _id: document._id, originalName: document.originalName, size: document.size, createdAt: document.createdAt } })
 })
 
+router.get("/provider/services", authenticateToken, requireRole("provider"), async (req, res) => {
+    const services = await Service.find({ providerId: req.user.id }).sort({ createdAt: -1 }).lean()
+    return res.json({ services: services.map((service) => ({ ...publicService(service), status: service.status })) })
+})
+
+router.post("/provider/services", authenticateToken, requireRole("provider"), async (req, res) => {
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : ""
+    const category = req.body?.category
+    const description = typeof req.body?.description === "string" ? req.body.description.trim() : ""
+    const duration = typeof req.body?.duration === "string" ? req.body.duration.trim() : ""
+    const price = Number(req.body?.price)
+    if (!name || name.length > 80 || !["Home", "Health"].includes(category) || !description || description.length > 500 || !duration || duration.length > 60 || !Number.isInteger(price) || price < 1 || price > 1000000) {
+        return res.status(400).json({ message: "Enter a service name, category, description, whole-number price, and duration using the allowed limits." })
+    }
+    const profile = await ProviderProfile.findOne({ userId: req.user.id, verificationStatus: "verified" })
+    if (!profile || !profile.serviceCategories.includes(category)) {
+        return res.status(403).json({ message: "Only verified providers can submit services within their approved service categories." })
+    }
+    const service = await Service.create({ providerId: req.user.id, name, category, description, price, duration })
+    const admins = await userModel.find({ role: "admin" }).select("_id").lean()
+    await Promise.all(admins.map((admin) => notifyUser(admin._id, "Service awaiting approval", `${name} was submitted by a provider for review.`, null, null, service._id)))
+    return res.status(201).json({ service: { ...publicService(service), status: service.status } })
+})
+
 router.get("/provider/documents", authenticateToken, requireRole("provider"), async (req, res) => {
     const documents = await ProviderDocument.find({ providerId: req.user.id }).select("-data").sort({ createdAt: -1 }).lean()
     return res.json({ documents })
@@ -592,6 +754,33 @@ router.get("/admin/providers", authenticateToken, requireRole("admin"), async (r
     })
 })
 
+router.get("/admin/services", authenticateToken, requireRole("admin"), async (_req, res) => {
+    const services = await Service.find().sort({ createdAt: -1 }).populate("providerId", "username email").lean()
+    return res.json({ services })
+})
+
+router.patch("/admin/services/:id/status", authenticateToken, requireRole("admin"), async (req, res) => {
+    const status = req.body?.status
+    if (!mongoose.isValidObjectId(req.params.id) || !["approved", "rejected"].includes(status)) {
+        return res.status(400).json({ message: "Choose a valid service approval outcome." })
+    }
+    const service = await Service.findOneAndUpdate(
+        { _id: req.params.id, status: "pending" },
+        { $set: { status } },
+        { new: true, runValidators: true }
+    )
+    if (!service) return res.status(404).json({ message: "Pending service request not found." })
+    await notifyUser(
+        service.providerId,
+        status === "approved" ? "Your service is approved" : "Your service was declined",
+        status === "approved" ? `${service.name} is now available to customers.` : `${service.name} was not approved. Contact the administrator for guidance.`,
+        null,
+        null,
+        service._id
+    )
+    return res.json({ service })
+})
+
 router.get("/admin/providers/:id/documents/:documentId", authenticateToken, requireRole("admin"), async (req, res) => {
     const document = await ProviderDocument.findOne({ _id: req.params.documentId, providerId: req.params.id }).select("+data")
     if (!document) return res.status(404).json({ message: "Provider document not found." })
@@ -689,7 +878,7 @@ router.get("/admin/bookings/export.csv", authenticateToken, requireRole("admin")
     return res.end()
 })
 
-router.get("/wallet/receipt/:transactionId", authenticateToken, async (req, res) => {
+router.get("/wallet/receipt/:transactionId", authenticateToken, requireRole("customer", "user"), async (req, res) => {
     if (!mongoose.isValidObjectId(req.params.transactionId)) return res.status(404).json({ message: "Receipt not found." })
     const transaction = await WalletTransaction.findOne({ _id: req.params.transactionId, userId: req.user.id }).populate("bookingId").lean()
     if (!transaction) return res.status(404).json({ message: "Receipt not found." })

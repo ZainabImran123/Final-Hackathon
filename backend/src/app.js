@@ -7,6 +7,7 @@ import cors from "cors";
 import connectDB from "./db/db.js";
 import marketplaceRoutes from "./routes/marketplace.routes.js";
 import mongoose from "mongoose";
+import { emitMarketplaceChanged } from "./realtime/socket.js";
 
 if (!process.env.JWT_SECRET) {
     throw new Error("JWT_SECRET environment variable is required");
@@ -36,6 +37,15 @@ app.use(async (req, res, next) => {
     } catch (error) {
         next(error);
     }
+});
+
+app.use((req, res, next) => {
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+        res.once("finish", () => {
+            if (res.statusCode >= 200 && res.statusCode < 300) emitMarketplaceChanged();
+        });
+    }
+    next();
 });
 
 app.use("/api/auth", authRoutes);

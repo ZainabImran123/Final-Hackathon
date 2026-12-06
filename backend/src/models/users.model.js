@@ -41,7 +41,7 @@ const userSchema = new mongoose.Schema({
     },
     walletOperations: [{
         idempotencyKey: { type: String, required: true },
-        type: { type: String, enum: ["top_up", "booking_payment"], required: true },
+        type: { type: String, enum: ["top_up", "booking_payment", "booking_refund"], required: true },
         amount: { type: Number, required: true },
         bookingId: { type: mongoose.Schema.Types.ObjectId, ref: "Booking" },
         createdAt: { type: Date, default: Date.now }

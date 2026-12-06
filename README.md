@@ -26,9 +26,9 @@ Sahulat is a MERN marketplace for booking home and health services. Customers re
 
 ## Marketplace roles
 
-- **Customer:** self-register; the account remains pending until approved by the administrator. Approved customers browse services, request bookings, follow status changes, rate completed bookings, and pay from a simulated wallet.
-- **Provider:** self-register; the account remains pending until approved by the administrator. Approved providers submit private verification documents, accept matching jobs after provider verification, and review customer feedback.
-- **Admin:** one configured administrator reviews customer/provider account requests and provider verification documents, monitors booking/category charts, and exports filtered bookings as CSV.
+- **Customer:** self-register; the account remains pending until approved by the administrator. Approved customers browse administrator-approved services, book them, and have the price deducted immediately from their simulated wallet. Customers can top up their wallet, follow status changes, and rate completed bookings.
+- **Provider:** self-register; the account remains pending until approved by the administrator. Verified providers submit services and prices for administrator approval, submit private verification documents, accept their own jobs, and review customer feedback.
+- **Admin:** one configured administrator reviews customer/provider account requests, provider verification documents, and provider-submitted services; monitors booking/category charts; and exports filtered bookings as CSV.
 
 Public registration only allows customer or provider accounts. Admin approval and rejection are checked by the backend; rejected accounts cannot sign in. The backend checks roles and ownership on protected endpoints; client-side navigation is only a usability layer. The configured admin email is **not** sufficient to create an admin account by itself.
 
@@ -36,9 +36,9 @@ Set `ADMIN_EMAIL` to the single admin email. For local demo setup, the seed scri
 
 ## Data and payments
 
-MongoDB stores users and approval state, provider profiles and private documents, bookings with append-only status events and one-time reviews, wallet transactions, one-time admin bootstrap invites, and persistent notifications. Notifications and booking/account updates are delivered with authenticated API polling every 12 seconds rather than a persistent WebSocket connection, so the app works with Vercel serverless functions. Provider documents are limited to PDF/JPEG/PNG files up to 5 MB and can only be downloaded by an administrator. Wallet top-ups and booking payments are simulations; no payment provider or real money is involved. Payment endpoints require an `Idempotency-Key` header.
+MongoDB stores users and approval state, provider profiles and private documents, provider-submitted services with admin approval state, bookings with status events and reviews, wallet transactions, one-time admin bootstrap invites, and persistent notifications. A cookie-authenticated Socket.IO connection broadcasts marketplace changes in real time; if a WebSocket connection is unavailable, the browser falls back to authenticated API refreshes every 12 seconds. Provider documents are limited to PDF/JPEG/PNG files up to 5 MB and can only be downloaded by an administrator. Wallet top-ups, booking charges, and cancellation refunds are simulations; no payment provider or real money is involved. Booking and top-up requests require an `Idempotency-Key` header.
 
-For Vercel, deploy the backend using `backend/vercel.json`, configure `MONGODB_URI`, `JWT_SECRET`, `ADMIN_EMAIL`, and the frontend origin in `CLIENT_URL`. Configure `VITE_API_BASE_URL` on the frontend to the backend origin when frontend and API are on separate deployments; leave it empty when served from the same origin. Use HTTPS in production so session cookies remain secure. `GET /api/health` reports API and MongoDB connectivity.
+For a persistent Socket.IO server, run `backend/server.js` and configure `MONGODB_URI`, `JWT_SECRET`, `ADMIN_EMAIL`, and the frontend origin in `CLIENT_URL`. The Vercel adapter in `backend/vercel.json` can still serve REST requests, but Vercel serverless functions do not host the persistent Socket.IO connection, so clients use the polling fallback there. Configure `VITE_API_BASE_URL` on the frontend to the backend origin when frontend and API are on separate deployments; leave it empty when served from the same origin. Use HTTPS in production so session cookies remain secure. `GET /api/health` reports API and MongoDB connectivity.
 
 ## Local demo accounts
 
@@ -61,7 +61,7 @@ The seeded provider is verified for both service categories, and the customer st
 ## Booking demo run-through
 
 1. Open the frontend in two separate browser profiles/windows and sign in as the demo customer in one and demo provider in the other.
-2. As the customer, request a service for a future time. The provider receives a live notification and can accept the matching request.
+2. Sign in as a verified provider and submit a service. As the admin, approve it from **Services**. As the customer, book the approved service for a future time; its price is immediately deducted from the wallet and the provider receives a live notification.
 3. As the provider, advance the job through **On the way**, **In progress**, and **Complete job**. The customer sees the complete timestamped booking timeline and live notifications.
 4. As the customer, leave a star rating after completion. The provider can see the review on their profile.
 5. Sign in as the configured admin in a third profile to approve/reject account requests, review the dashboard charts, and download a filtered booking CSV.
@@ -72,15 +72,16 @@ The seeded provider is verified for both service categories, and the customer st
 flowchart LR
     Browser["React + Vite browser app<br/>Motion · SweetAlert2"]
     API["Express REST API<br/>HttpOnly JWT cookie · role/ownership guards"]
-    Polling["Authenticated REST polling<br/>12-second refresh · Vercel friendly"]
+    Realtime["Authenticated Socket.IO<br/>REST refresh fallback"]
     Passport["Passport Google OAuth"]
     Mongo[("MongoDB<br/>users · bookings/history/reviews<br/>wallet · provider profiles · notifications")]
     Postman["Postman collection"]
 
     Browser -->|"HTTPS / JSON API"| API
-    Browser -->|"authenticated polls"| Polling
+    Browser <-->|"marketplace changes"| Realtime
+    Browser -->|"fallback refresh"| API
     API --> Mongo
-    Polling --> API
+    API <--> Realtime
     API <--> Passport
     Passport --> Mongo
     Postman -->|"REST smoke/demo requests"| API

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, animate as animateMotion, motion, useMotionValue, useReducedMotion, useTransform } from 'framer-motion'
+import { io } from 'socket.io-client'
 import Swal from 'sweetalert2'
 import 'sweetalert2/dist/sweetalert2.min.css'
 import { apiRequest } from './api.js'
@@ -71,6 +72,8 @@ function App() {
   const [startupError, setStartupError] = useState('')
   const [tab, setTab] = useState('discover')
   const [services, setServices] = useState([])
+  const [providerServices, setProviderServices] = useState([])
+  const [adminServices, setAdminServices] = useState([])
   const [bookings, setBookings] = useState([])
   const [wallet, setWallet] = useState({ balance: 0, transactions: [] })
   const [profile, setProfile] = useState(null)
@@ -95,12 +98,18 @@ function App() {
   const [providerCity, setProviderCity] = useState('')
   const [providerBio, setProviderBio] = useState('')
   const [providerCategories, setProviderCategories] = useState(['Home'])
+  const [serviceName, setServiceName] = useState('')
+  const [serviceCategory, setServiceCategory] = useState('Home')
+  const [serviceDescription, setServiceDescription] = useState('')
+  const [servicePrice, setServicePrice] = useState('')
+  const [serviceDuration, setServiceDuration] = useState('')
   const [document, setDocument] = useState(null)
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('All')
   const [showNotifications, setShowNotifications] = useState(false)
   const [loading, setLoading] = useState(false)
   const providerProfileInitialized = useRef(false)
+  const bookingIdempotencyKey = useRef(null)
   const userId = user?._id
   const currentUserRole = user?.role
 
@@ -112,7 +121,10 @@ function App() {
     let active = true
     apiRequest('/api/auth/me')
       .then(({ user: currentUser }) => {
-        if (active) setUser(currentUser)
+        if (active) {
+          setUser(currentUser)
+          setTab(currentUser.role === 'provider' ? 'jobs' : currentUser.role === 'admin' ? 'overview' : 'discover')
+        }
       })
       .catch((error) => {
         if (active && error.status !== 401) setStartupError(error.message)
@@ -131,15 +143,16 @@ function App() {
 
     const refresh = async (initial = false) => {
       try {
-        const [dashboard, walletData, notificationData, serviceData, documentData, reviewData, adminData] = await Promise.all([
+        const [dashboard, walletData, notificationData, serviceData, documentData, providerServiceData, reviewData, adminData] = await Promise.all([
           apiRequest('/api/dashboard'),
-          apiRequest('/api/wallet'),
+          currentUserRole === 'customer' || currentUserRole === 'user' ? apiRequest('/api/wallet') : Promise.resolve(null),
           apiRequest('/api/notifications'),
-          initial ? apiRequest('/api/services') : Promise.resolve(null),
+          currentUserRole === 'customer' || currentUserRole === 'user' ? apiRequest('/api/services') : Promise.resolve(null),
           initial && currentUserRole === 'provider' ? apiRequest('/api/provider/documents') : Promise.resolve(null),
+          currentUserRole === 'provider' ? apiRequest('/api/provider/services') : Promise.resolve(null),
           currentUserRole === 'provider' ? apiRequest('/api/provider/reviews') : Promise.resolve({ reviews: [], stats: { count: 0, average: 0 } }),
           currentUserRole === 'admin'
-            ? Promise.all([apiRequest('/api/admin/bookings'), apiRequest('/api/admin/overview'), apiRequest('/api/admin/providers'), apiRequest('/api/admin/accounts')])
+            ? Promise.all([apiRequest('/api/admin/bookings'), apiRequest('/api/admin/overview'), apiRequest('/api/admin/providers'), apiRequest('/api/admin/accounts'), apiRequest('/api/admin/services')])
             : Promise.resolve(null),
         ])
         if (!active) return
@@ -151,6 +164,7 @@ function App() {
           setAdminCharts(adminData[1].charts)
           setProviderProfiles(adminData[2].providers)
           setAccountRequests(adminData[3].accounts)
+          setAdminServices(adminData[4].services)
         } else {
           setBookings(dashboard.bookings)
         }
@@ -177,8 +191,9 @@ function App() {
         knownNotificationIds = new Set(notificationData.notifications.map((item) => item._id))
         notificationsLoaded = true
         if (serviceData) setServices(serviceData.services)
-        setWallet(walletData)
+        if (walletData) setWallet(walletData)
         if (documentData) setProviderDocuments(documentData.documents)
+        if (providerServiceData) setProviderServices(providerServiceData.services)
         setProviderReviews(reviewData.reviews)
         setProviderRating(reviewData.stats)
       } catch (error) {
@@ -188,17 +203,32 @@ function App() {
       }
     }
 
-    let pollTimer
-    const poll = async () => {
-      await refresh()
-      if (active) pollTimer = window.setTimeout(poll, 12000)
+    const socket = io(API_BASE_URL || window.location.origin, { autoConnect: false, withCredentials: true })
+    let fallbackTimer
+    const startFallback = () => {
+      if (fallbackTimer || !active) return
+      refresh()
+      fallbackTimer = window.setInterval(() => refresh(), 12000)
     }
-    refresh(true).then(() => {
-      if (active) pollTimer = window.setTimeout(poll, 12000)
+    const stopFallback = () => {
+      window.clearInterval(fallbackTimer)
+      fallbackTimer = undefined
+    }
+    const refreshOnRealtimeChange = () => { refresh() }
+    socket.on('connect', () => {
+      stopFallback()
+      refreshOnRealtimeChange()
+    })
+    socket.on('marketplace:changed', refreshOnRealtimeChange)
+    socket.on('disconnect', startFallback)
+    socket.on('connect_error', startFallback)
+    refresh(true).finally(() => {
+      if (active) socket.connect()
     })
     return () => {
       active = false
-      window.clearTimeout(pollTimer)
+      stopFallback()
+      socket.disconnect()
     }
   }, [userId, currentUserRole])
 
@@ -243,6 +273,7 @@ function App() {
         return
       }
       setUser(result.user)
+      setTab(result.user.role === 'provider' ? 'jobs' : result.user.role === 'admin' ? 'overview' : 'discover')
       await Swal.fire({
         icon: 'success',
         title: 'Welcome back',
@@ -266,6 +297,9 @@ function App() {
       await apiRequest('/api/auth/logout', { method: 'POST' })
       setUser(null)
       setBookings([])
+      setServices([])
+      setProviderServices([])
+      setAdminServices([])
       setNotifications([])
       setUnreadCount(0)
       setProviderReviews([])
@@ -284,8 +318,12 @@ function App() {
     event.preventDefault()
     setLoading(true)
     try {
+      if (!bookingIdempotencyKey.current) {
+        bookingIdempotencyKey.current = window.crypto?.randomUUID?.() || `booking-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+      }
       const { booking } = await apiRequest('/api/bookings', {
         method: 'POST',
+        headers: { 'Idempotency-Key': bookingIdempotencyKey.current },
         body: JSON.stringify({
           serviceId: selectedService.id,
           scheduledAt: new Date(bookingDate).toISOString(),
@@ -293,7 +331,9 @@ function App() {
           notes: bookingNotes,
         }),
       })
+      bookingIdempotencyKey.current = null
       setBookings((items) => [booking, ...items])
+      setWallet(await apiRequest('/api/wallet'))
       setSelectedService(null)
       setBookingAddress('')
       setBookingNotes('')
@@ -306,6 +346,7 @@ function App() {
       })
       setTab('bookings')
     } catch (error) {
+      if (error.status === 402 || error.status === 400) bookingIdempotencyKey.current = null
       alertError(error)
     } finally {
       setLoading(false)
@@ -431,6 +472,46 @@ function App() {
     }
   }
 
+  const submitProviderService = async (event) => {
+    event.preventDefault()
+    setLoading(true)
+    try {
+      const { service } = await apiRequest('/api/provider/services', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: serviceName,
+          category: serviceCategory,
+          description: serviceDescription,
+          price: Number(servicePrice),
+          duration: serviceDuration,
+        }),
+      })
+      setProviderServices((items) => [service, ...items])
+      setServiceName('')
+      setServiceDescription('')
+      setServicePrice('')
+      setServiceDuration('')
+      Swal.fire({ icon: 'success', title: 'Service sent for approval', text: 'Customers can book it after an administrator approves it.', confirmButtonColor: '#18784e' })
+    } catch (error) {
+      alertError(error)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const reviewService = async (serviceId, status) => {
+    try {
+      const { service } = await apiRequest(`/api/admin/services/${serviceId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      })
+      setAdminServices((items) => items.map((item) => item._id === service._id ? { ...item, ...service } : item))
+      Swal.fire({ icon: 'success', title: status === 'approved' ? 'Service approved' : 'Service declined', confirmButtonColor: '#18784e' })
+    } catch (error) {
+      alertError(error)
+    }
+  }
+
   const uploadProviderDocument = async (event) => {
     event.preventDefault()
     if (!document) return
@@ -494,7 +575,8 @@ function App() {
         return
       }
     }
-    if (notification.accountId && isAdmin) setTab('accounts')
+    if (notification.serviceId) setTab(isAdmin ? 'services' : 'provider')
+    else if (notification.accountId && isAdmin) setTab('accounts')
     else if (notification.bookingId) setTab(isProvider ? 'jobs' : isAdmin ? 'all-bookings' : 'bookings')
     setShowNotifications(false)
   }
@@ -664,7 +746,7 @@ function App() {
   const tabs = [
     ...(isCustomer ? [{ id: 'discover', label: 'Discover' }, { id: 'bookings', label: 'My bookings' }, { id: 'wallet', label: 'My wallet' }] : []),
     ...(isProvider ? [{ id: 'jobs', label: 'My jobs' }, { id: 'provider', label: 'Provider profile' }] : []),
-    ...(isAdmin ? [{ id: 'overview', label: 'Overview' }, { id: 'accounts', label: 'Account requests' }, { id: 'providers', label: 'Providers' }, { id: 'all-bookings', label: 'Bookings' }] : []),
+    ...(isAdmin ? [{ id: 'overview', label: 'Overview' }, { id: 'accounts', label: 'Account requests' }, { id: 'providers', label: 'Providers' }, { id: 'services', label: 'Services' }, { id: 'all-bookings', label: 'Bookings' }] : []),
   ]
   const heading = {
     discover: 'A little help goes a long way.',
@@ -675,6 +757,7 @@ function App() {
     overview: 'A better-run marketplace.',
     accounts: 'Review who can join Sahulat.',
     providers: 'Good people, carefully verified.',
+    services: 'Review services before customers can book.',
     'all-bookings': 'The whole marketplace, at a glance.',
   }[tab] || 'Welcome to Sahulat.'
 
@@ -756,12 +839,12 @@ function App() {
 
         <Reveal className="section-heading">
           <div><p className="eyebrow green-eyebrow">{isAdmin ? 'MARKETPLACE MANAGEMENT' : isProvider ? 'YOUR SAHULAT WORKSPACE' : tab === 'discover' ? 'A GOOD PLACE TO START' : 'YOUR SAHULAT SPACE'}</p><h2>{tab === 'discover' ? 'What can we help with?' : heading}</h2></div>
-          {tab === 'discover' && <div className="service-search"><span>⌕</span><input aria-label="Search services" placeholder="Find a service…" value={search} onChange={(event) => setSearch(event.target.value)} /></div>}
+          {tab === 'discover' && isCustomer && <div className="service-search"><span>⌕</span><input aria-label="Search services" placeholder="Find a service…" value={search} onChange={(event) => setSearch(event.target.value)} /></div>}
           {tab === 'wallet' && <button className="primary-button compact-button" onClick={topUpWallet}>＋ Add funds</button>}
           {tab === 'accounts' && <span className="result-count">{accountRequests.filter((account) => account.accountStatus === 'pending').length} awaiting review</span>}
         </Reveal>
 
-        {tab === 'discover' && (
+        {tab === 'discover' && isCustomer && (
           <>
             <div className="category-pills">
               {['All', 'Home', 'Health'].map((item) => <button key={item} className={category === item ? 'category-pill selected' : 'category-pill'} onClick={() => setCategory(item)}>{item === 'All' ? 'All services' : item === 'Home' ? '⌂ Home' : '♡ Health'}</button>)}
@@ -775,7 +858,7 @@ function App() {
                   whileHover={shouldReduceMotion ? undefined : hoverLift.whileHover}
                   whileTap={shouldReduceMotion ? undefined : hoverLift.whileTap}
                 >
-                  <div className="service-card-top"><span className="service-icon">{serviceIcon[service.id]}</span><span className="service-category">{service.category}</span></div>
+                  <div className="service-card-top"><span className="service-icon">{serviceIcon[service.id] || (service.category === 'Health' ? '♡' : '✦')}</span><span className="service-category">{service.category}</span></div>
                   <h3>{service.name}</h3><p>{service.description}</p>
                   <div className="service-card-bottom"><span><strong>{money(service.price)}</strong><small> · {service.duration}</small></span><button className="round-arrow" aria-label={`Book ${service.name}`} onClick={() => { setSelectedService(service); const start = localDateTimeNow(); setBookingDate(start); setMinimumBookingDate(start); setBookingAddress('') }}>↗</button></div>
                 </motion.article>
@@ -818,9 +901,9 @@ function App() {
                 <Reveal className="transaction-list" variants={staggerContainer}>
                   {wallet.transactions.map((transaction) => (
                     <motion.div className="transaction-row" key={transaction._id} variants={slideUp}>
-                      <span className={`transaction-icon ${transaction.type}`}>{transaction.type === 'top_up' ? '↗' : '−'}</span>
-                      <span className="transaction-name"><strong>{transaction.type === 'top_up' ? 'Wallet top-up' : 'Service payment'}</strong><small>{transaction.description}</small><small>{dateLabel(transaction.createdAt)}</small></span>
-                      <strong className={transaction.type === 'top_up' ? 'amount-positive' : 'amount-negative'}>{transaction.type === 'top_up' ? '+' : '−'}{money(transaction.amount)}</strong>
+                      <span className={`transaction-icon ${transaction.type}`}>{transaction.type === 'booking_payment' ? '−' : '↗'}</span>
+                      <span className="transaction-name"><strong>{transaction.type === 'top_up' ? 'Wallet top-up' : transaction.type === 'booking_refund' ? 'Booking refund' : 'Service payment'}</strong><small>{transaction.description}</small><small>{dateLabel(transaction.createdAt)}</small></span>
+                      <strong className={transaction.type === 'booking_payment' ? 'amount-negative' : 'amount-positive'}>{transaction.type === 'booking_payment' ? '−' : '+'}{money(transaction.amount)}</strong>
                     </motion.div>
                   ))}
                 </Reveal>
@@ -885,6 +968,25 @@ function App() {
               {providerDocuments.length > 0 && <div className="uploaded-documents"><strong>Your uploaded documents</strong>{providerDocuments.map((item) => <span key={item._id}>✓ {item.originalName}</span>)}</div>}
             </motion.section>
             </Reveal>
+            <section className="content-card">
+              <div className="card-title-row"><div><h3>Offer a service</h3><p>Submit your service and price for administrator approval before customers can book it.</p></div></div>
+              {profile?.verificationStatus === 'verified' ? (
+                <form className="provider-form" onSubmit={submitProviderService}>
+                  <label className="form-field"><span>Service name</span><input value={serviceName} onChange={(event) => setServiceName(event.target.value)} maxLength={80} required /></label>
+                  <label className="form-field"><span>Category</span><select value={serviceCategory} onChange={(event) => setServiceCategory(event.target.value)}><option value="Home">Home</option><option value="Health">Health</option></select></label>
+                  <label className="form-field"><span>Description</span><textarea rows="3" maxLength={500} value={serviceDescription} onChange={(event) => setServiceDescription(event.target.value)} required /></label>
+                  <label className="form-field"><span>Price (PKR)</span><input type="number" min="1" max="1000000" step="1" value={servicePrice} onChange={(event) => setServicePrice(event.target.value)} required /></label>
+                  <label className="form-field"><span>Estimated duration</span><input value={serviceDuration} onChange={(event) => setServiceDuration(event.target.value)} maxLength={60} placeholder="1–2 hours" required /></label>
+                  <button className="primary-button" type="submit" disabled={loading}>{loading ? 'Submitting…' : 'Submit for approval'} ↗</button>
+                </form>
+              ) : <p className="muted-copy">Your provider profile must be verified before you can submit services.</p>}
+              <div className="provider-list">
+                {providerServices.map((service) => <article className="provider-review-card" key={service.id}>
+                  <div className="provider-review-main"><div><h3>{service.name}</h3><p>{service.category} · {money(service.price)} · {service.duration}</p><small>{service.description}</small></div><span className={`status-badge ${service.status}`}>{service.status}</span></div>
+                </article>)}
+                {!providerServices.length && <p className="muted-copy">Your submitted services and approval status will appear here.</p>}
+              </div>
+            </section>
           </>
         )}
 
@@ -937,6 +1039,18 @@ function App() {
           </motion.section>
         )}
 
+        {tab === 'services' && isAdmin && (
+          <section className="content-card">
+            <div className="card-title-row"><div><h3>Service submissions</h3><p>Only approved services from verified providers appear in customer discovery.</p></div><span className="result-count">{adminServices.filter((service) => service.status === 'pending').length} awaiting review</span></div>
+            {adminServices.length ? <div className="provider-list">{adminServices.map((service) => (
+              <article className="provider-review-card" key={service._id}>
+                <div className="provider-review-main"><div><h3>{service.name}</h3><p>{service.category} · {money(service.price)} · {service.duration}</p><small>{service.providerId?.username || 'Provider'} · {service.providerId?.email}</small><p className="provider-bio">{service.description}</p></div><span className={`status-badge ${service.status}`}>{service.status}</span></div>
+                {service.status === 'pending' && <div className="review-actions"><button className="secondary-button" onClick={() => reviewService(service._id, 'rejected')}>Reject</button><button className="primary-button" onClick={() => reviewService(service._id, 'approved')}>✓ Approve service</button></div>}
+              </article>
+            ))}</div> : <EmptyState title="No service submissions yet." message="Provider-submitted services will appear here for review." />}
+          </section>
+        )}
+
         {(tab === 'all-bookings' && isAdmin) && (
           <motion.section className="content-card" initial={shouldReduceMotion ? false : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease: 'easeOut' }}>
             <div className="card-title-row"><div><h3>Marketplace bookings</h3><p>Recent requests, ownership and current service status.</p></div><div className="booking-export-actions"><span className="result-count">{filteredAdminBookings.length} shown</span><a className="secondary-button export-button" href={`${API_BASE_URL}/api/admin/bookings/export.csv?${new URLSearchParams({ status: bookingFilter, category: bookingCategory, q: bookingQuery })}`}>Download CSV ↓</a></div></div>
@@ -978,7 +1092,7 @@ function App() {
               <label className="form-field full-field"><span>Anything we should know? <small>Optional</small></span><textarea rows="3" maxLength="1000" value={bookingNotes} onChange={(event) => setBookingNotes(event.target.value)} placeholder="A gate code, a helpful detail…" /></label>
               <button className="primary-button full-field" disabled={loading}>{loading ? 'Sending your request…' : 'Request this service'} <span>↗</span></button>
             </form>
-            <small className="modal-assurance">You’ll pay securely from your Sahulat wallet after booking.</small>
+            <small className="modal-assurance">The service price is deducted from your Sahulat wallet when you submit this request.</small>
           </motion.section>
         </motion.div>
         )}
@@ -1029,7 +1143,7 @@ function BookingList({ bookings, user, onStatus, onPay, onReview, animatedRows =
                 </div>
               )}
             </div>
-            <div className="booking-side"><strong>{money(booking.amount)}</strong>{booking.paymentStatus === 'paid' && <small className="paid-note">✓ Paid</small>}
+            <div className="booking-side"><strong>{money(booking.amount)}</strong>{booking.paymentStatus === 'paid' && <small className="paid-note">✓ Paid</small>}{booking.paymentStatus === 'refunded' && <small className="review-submitted">↗ Refunded</small>}
               {isProvider && isAvailable && <button className="small-action" onClick={() => onStatus(booking, 'accepted')}>Accept job ↗</button>}
               {isProvider && !isAvailable && isAssignedProvider && nextStatus && <button className="small-action" onClick={() => onStatus(booking, nextStatus)}>{nextStatus === 'completed' ? 'Complete job' : `Mark ${statusNames[nextStatus].toLowerCase()}`} ↗</button>}
               {user.role === 'customer' && booking.paymentStatus !== 'paid' && booking.status !== 'cancelled' && <button className="small-action" onClick={() => onPay(booking)}>Pay from wallet ↗</button>}
@@ -1037,7 +1151,7 @@ function BookingList({ bookings, user, onStatus, onPay, onReview, animatedRows =
                 ? <small className="review-submitted" aria-label={`Rated ${booking.review.rating} out of 5 stars`}>{'★'.repeat(booking.review.rating)}{'☆'.repeat(5 - booking.review.rating)} Rated</small>
                 : <button className="small-action" onClick={() => onReview(booking)}>Rate service ★</button>)}
               {canCancel && <button className="cancel-action" onClick={() => onStatus(booking, 'cancelled')}>Cancel</button>}
-              {isAdmin && <small className="admin-booking-note">{booking.paymentStatus === 'paid' ? 'Paid' : 'Unpaid'}</small>}
+              {isAdmin && <small className="admin-booking-note">{booking.paymentStatus === 'paid' ? 'Paid' : booking.paymentStatus === 'refunded' ? 'Refunded' : 'Unpaid'}</small>}
             </div>
           </BookingRow>
         )

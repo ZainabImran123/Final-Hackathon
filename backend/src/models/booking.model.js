@@ -31,13 +31,14 @@ const bookingSchema = new mongoose.Schema({
         default: "requested",
         index: true
     },
-    paymentStatus: { type: String, enum: ["unpaid", "processing", "paid"], default: "unpaid" },
+    paymentStatus: { type: String, enum: ["unpaid", "processing", "paid", "refunded"], default: "unpaid" },
     paymentKey: { type: String, default: null },
     review: { type: reviewSchema, default: null },
     history: { type: [historySchema], default: [] }
 }, { timestamps: true })
 
 bookingSchema.index({ customerId: 1, createdAt: -1 })
+bookingSchema.index({ customerId: 1, paymentKey: 1 }, { unique: true, partialFilterExpression: { paymentKey: { $type: "string" } } })
 bookingSchema.index({ providerId: 1, status: 1, createdAt: -1 })
 
 export default mongoose.model("Booking", bookingSchema)
