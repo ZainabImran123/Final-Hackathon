@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, animate as animateMotion, motion, useMotionValue, useReducedMotion, useTransform } from 'framer-motion'
-import { io } from 'socket.io-client'
 import Swal from 'sweetalert2'
 import 'sweetalert2/dist/sweetalert2.min.css'
 import { apiRequest } from './api.js'
@@ -56,13 +55,17 @@ function alertError(error) {
 
 function App() {
   const shouldReduceMotion = useReducedMotion()
+  const [theme, setTheme] = useState(() => {
+    const savedTheme = window.localStorage.getItem('sahulat-theme')
+    if (savedTheme === 'light' || savedTheme === 'dark') return savedTheme
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  })
   const [user, setUser] = useState(null)
   const [authMode, setAuthMode] = useState('login')
   const [accountRole, setAccountRole] = useState('customer')
   const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [inviteCode, setInviteCode] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [booting, setBooting] = useState(true)
   const [startupError, setStartupError] = useState('')
@@ -72,8 +75,12 @@ function App() {
   const [wallet, setWallet] = useState({ balance: 0, transactions: [] })
   const [profile, setProfile] = useState(null)
   const [providerProfiles, setProviderProfiles] = useState([])
+  const [accountRequests, setAccountRequests] = useState([])
   const [providerDocuments, setProviderDocuments] = useState([])
+  const [providerReviews, setProviderReviews] = useState([])
+  const [providerRating, setProviderRating] = useState({ count: 0, average: 0 })
   const [adminMetrics, setAdminMetrics] = useState(null)
+  const [adminCharts, setAdminCharts] = useState({ monthlyBookings: [], categoryBookings: [] })
   const [bookingQuery, setBookingQuery] = useState('')
   const [bookingFilter, setBookingFilter] = useState('all')
   const [bookingCategory, setBookingCategory] = useState('all')
@@ -98,6 +105,10 @@ function App() {
   const currentUserRole = user?.role
 
   useEffect(() => {
+    window.localStorage.setItem('sahulat-theme', theme)
+  }, [theme])
+
+  useEffect(() => {
     let active = true
     apiRequest('/api/auth/me')
       .then(({ user: currentUser }) => {
@@ -115,17 +126,20 @@ function App() {
   useEffect(() => {
     if (!userId) return undefined
     let active = true
+    let notificationsLoaded = false
+    let knownNotificationIds = new Set()
 
-    const refresh = async () => {
+    const refresh = async (initial = false) => {
       try {
-        const [dashboard, serviceData, walletData, notificationData, documentData, adminData] = await Promise.all([
+        const [dashboard, walletData, notificationData, serviceData, documentData, reviewData, adminData] = await Promise.all([
           apiRequest('/api/dashboard'),
-          apiRequest('/api/services'),
           apiRequest('/api/wallet'),
           apiRequest('/api/notifications'),
-          currentUserRole === 'provider' ? apiRequest('/api/provider/documents') : Promise.resolve({ documents: [] }),
+          initial ? apiRequest('/api/services') : Promise.resolve(null),
+          initial && currentUserRole === 'provider' ? apiRequest('/api/provider/documents') : Promise.resolve(null),
+          currentUserRole === 'provider' ? apiRequest('/api/provider/reviews') : Promise.resolve({ reviews: [], stats: { count: 0, average: 0 } }),
           currentUserRole === 'admin'
-            ? Promise.all([apiRequest('/api/admin/bookings'), apiRequest('/api/admin/overview')])
+            ? Promise.all([apiRequest('/api/admin/bookings'), apiRequest('/api/admin/overview'), apiRequest('/api/admin/providers'), apiRequest('/api/admin/accounts')])
             : Promise.resolve(null),
         ])
         if (!active) return
@@ -134,6 +148,9 @@ function App() {
         if (adminData) {
           setBookings(adminData[0].bookings)
           setAdminMetrics(adminData[1].metrics)
+          setAdminCharts(adminData[1].charts)
+          setProviderProfiles(adminData[2].providers)
+          setAccountRequests(adminData[3].accounts)
         } else {
           setBookings(dashboard.bookings)
         }
@@ -146,63 +163,43 @@ function App() {
         }
         setUnreadCount(notificationData.unreadCount)
         setNotifications(notificationData.notifications)
-        setServices(serviceData.services)
+        const freshNotifications = notificationData.notifications.filter((item) => !knownNotificationIds.has(item._id))
+        if (notificationsLoaded && freshNotifications.length) {
+          const latest = freshNotifications[0]
+          Swal.mixin({
+            toast: true,
+            position: 'top-end',
+            showConfirmButton: false,
+            timer: 3300,
+            timerProgressBar: true,
+          }).fire({ icon: 'info', title: latest.title, text: latest.message })
+        }
+        knownNotificationIds = new Set(notificationData.notifications.map((item) => item._id))
+        notificationsLoaded = true
+        if (serviceData) setServices(serviceData.services)
         setWallet(walletData)
-        setProviderDocuments(documentData.documents)
+        if (documentData) setProviderDocuments(documentData.documents)
+        setProviderReviews(reviewData.reviews)
+        setProviderRating(reviewData.stats)
       } catch (error) {
-        if (active) alertError(error)
+        if (!active) return
+        if (initial) alertError(error)
+        else console.warn('Sahulat live update polling failed:', error.message)
       }
     }
 
-    refresh()
-    const socket = io(API_BASE_URL || window.location.origin, { withCredentials: true })
-    socket.on('notification:new', (notification) => {
-      if (!active) return
-      setUnreadCount((count) => count + 1)
-      setNotifications((items) => [notification, ...items].slice(0, 30))
-      Swal.mixin({
-        toast: true,
-        position: 'top-end',
-        showConfirmButton: false,
-        timer: 3300,
-        timerProgressBar: true,
-      }).fire({ icon: 'info', title: notification.title, text: notification.message })
-      refresh()
-    })
-    socket.on('booking:updated', refresh)
-    socket.on('providers:updated', async () => {
-      if (!active || currentUserRole !== 'admin') return
-      try {
-        const [overview, providerData] = await Promise.all([
-          apiRequest('/api/admin/overview'),
-          apiRequest('/api/admin/providers'),
-        ])
-        if (!active) return
-        setAdminMetrics(overview.metrics)
-        setProviderProfiles(providerData.providers)
-      } catch (error) {
-        if (active) alertError(error)
-      }
+    let pollTimer
+    const poll = async () => {
+      await refresh()
+      if (active) pollTimer = window.setTimeout(poll, 12000)
+    }
+    refresh(true).then(() => {
+      if (active) pollTimer = window.setTimeout(poll, 12000)
     })
     return () => {
       active = false
-      socket.disconnect()
+      window.clearTimeout(pollTimer)
     }
-  }, [userId, currentUserRole])
-
-  useEffect(() => {
-    if (currentUserRole !== 'admin') return undefined
-    let active = true
-    Promise.all([apiRequest('/api/admin/overview'), apiRequest('/api/admin/providers')])
-      .then(([overview, providerData]) => {
-        if (!active) return
-        setAdminMetrics(overview.metrics)
-        setProviderProfiles(providerData.providers)
-      })
-      .catch((error) => {
-        if (active) alertError(error)
-      })
-    return () => { active = false }
   }, [userId, currentUserRole])
 
   const filteredServices = useMemo(() => services.filter((service) => {
@@ -229,18 +226,26 @@ function App() {
         ...(registering ? { username, role: accountRole } : {}),
         email,
         password,
-        ...(registering && accountRole === 'admin' ? { inviteCode } : {}),
       }
       const endpoint = registering
-        ? accountRole === 'admin' ? '/api/auth/register-admin' : '/api/auth/register'
+        ? '/api/auth/register'
         : '/api/auth/login'
       const result = await apiRequest(endpoint, { method: 'POST', body: JSON.stringify(payload) })
-      setUser(result.user)
       setPassword('')
-      setInviteCode('')
+      if (registering) {
+        await Swal.fire({
+          icon: 'success',
+          title: 'Request sent for approval',
+          text: 'The Sahulat administrator will review your account. You can sign in once it is approved.',
+          confirmButtonColor: '#18784e',
+        })
+        setAuthMode('login')
+        return
+      }
+      setUser(result.user)
       await Swal.fire({
         icon: 'success',
-        title: registering ? 'Welcome to Sahulat' : 'Welcome back',
+        title: 'Welcome back',
         text: 'Your everyday services, a little simpler.',
         timer: 1500,
         showConfirmButton: false,
@@ -261,6 +266,13 @@ function App() {
       await apiRequest('/api/auth/logout', { method: 'POST' })
       setUser(null)
       setBookings([])
+      setNotifications([])
+      setUnreadCount(0)
+      setProviderReviews([])
+      setProviderRating({ count: 0, average: 0 })
+      setProviderProfiles([])
+      setAdminMetrics(null)
+      setAdminCharts({ monthlyBookings: [], categoryBookings: [] })
       providerProfileInitialized.current = false
       setTab('discover')
     } catch (error) {
@@ -308,6 +320,36 @@ function App() {
       })
       setBookings((items) => items.map((item) => item._id === updated._id ? { ...item, ...updated } : item))
       Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: `Booking ${statusNames[status].toLowerCase()}`, showConfirmButton: false, timer: 1800 })
+    } catch (error) {
+      alertError(error)
+    }
+  }
+
+  const submitBookingReview = async (booking) => {
+    const { value: review } = await Swal.fire({
+      title: 'How was the service?',
+      html: '<label class="swal-form-label" for="review-rating">Your rating</label><select id="review-rating" class="swal2-select"><option value="5">★★★★★ · Excellent</option><option value="4">★★★★☆ · Very good</option><option value="3">★★★☆☆ · Good</option><option value="2">★★☆☆☆ · Could be better</option><option value="1">★☆☆☆☆ · Poor</option></select><label class="swal-form-label" for="review-comment">A short note (optional)</label><textarea id="review-comment" class="swal2-textarea" maxlength="500" placeholder="Share a helpful detail…"></textarea>',
+      showCancelButton: true,
+      confirmButtonText: 'Submit review',
+      confirmButtonColor: '#18784e',
+      preConfirm: () => {
+        const rating = Number(window.document.getElementById('review-rating')?.value)
+        const comment = window.document.getElementById('review-comment')?.value?.trim() || ''
+        if (!Number.isInteger(rating) || rating < 1 || rating > 5 || comment.length > 500) {
+          Swal.showValidationMessage('Choose a rating and keep your note under 500 characters.')
+          return undefined
+        }
+        return { rating, comment }
+      },
+    })
+    if (!review) return
+    try {
+      const { review: savedReview } = await apiRequest(`/api/bookings/${booking._id}/review`, {
+        method: 'POST',
+        body: JSON.stringify(review),
+      })
+      setBookings((items) => items.map((item) => item._id === booking._id ? { ...item, review: savedReview } : item))
+      await Swal.fire({ icon: 'success', title: 'Thank you for your review', confirmButtonColor: '#18784e' })
     } catch (error) {
       alertError(error)
     }
@@ -419,14 +461,21 @@ function App() {
     }
   }
 
-  const createAdminInvite = async () => {
+  const reviewAccountRequest = async (account, status) => {
     try {
-      const { code, expiresAt } = await apiRequest('/api/admin/invites', { method: 'POST', body: JSON.stringify({}) })
-      await Swal.fire({
+      const { account: updated } = await apiRequest(`/api/admin/accounts/${account._id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      })
+      setAccountRequests((items) => status === 'approved'
+        ? items.filter((item) => item._id !== updated._id)
+        : items.map((item) => item._id === updated._id ? updated : item))
+      setNotifications((items) => items.filter((item) => item.accountId !== updated._id))
+      setUnreadCount((count) => Math.max(0, count - notifications.filter((item) => item.accountId === updated._id && !item.readAt).length))
+      Swal.fire({
         icon: 'success',
-        title: 'One-time admin invite',
-        html: `<p class="invite-code">${code}</p><p>Expires ${dateLabel(expiresAt)}. Share it only with the intended administrator.</p>`,
-        confirmButtonText: 'Close',
+        title: status === 'approved' ? 'Account approved' : 'Account request declined',
+        text: status === 'approved' ? `${updated.username} can now sign in.` : `${updated.username} cannot sign in.`,
         confirmButtonColor: '#18784e',
       })
     } catch (error) {
@@ -435,14 +484,19 @@ function App() {
   }
 
   const markNotificationRead = async (notification) => {
-    if (notification.readAt) return
-    try {
-      await apiRequest(`/api/notifications/${notification._id}/read`, { method: 'PATCH', body: JSON.stringify({}) })
-      setNotifications((items) => items.map((item) => item._id === notification._id ? { ...item, readAt: new Date().toISOString() } : item))
-      setUnreadCount((count) => Math.max(0, count - 1))
-    } catch (error) {
-      alertError(error)
+    if (!notification.readAt) {
+      try {
+        const { notification: updated } = await apiRequest(`/api/notifications/${notification._id}/read`, { method: 'PATCH', body: JSON.stringify({}) })
+        setNotifications((items) => items.map((item) => item._id === notification._id ? { ...item, readAt: updated.readAt } : item))
+        setUnreadCount((count) => Math.max(0, count - 1))
+      } catch (error) {
+        alertError(error)
+        return
+      }
     }
+    if (notification.accountId && isAdmin) setTab('accounts')
+    else if (notification.bookingId) setTab(isProvider ? 'jobs' : isAdmin ? 'all-bookings' : 'bookings')
+    setShowNotifications(false)
   }
 
   if (booting) {
@@ -455,9 +509,15 @@ function App() {
 
   if (!user) {
     const isRegister = authMode === 'register'
+    const oauthError = new URLSearchParams(window.location.search).get('error')
+    const oauthNotice = oauthError === 'account_pending'
+      ? 'Your account is awaiting administrator approval. You can sign in once it is approved.'
+      : oauthError === 'account_rejected'
+        ? 'This account request was declined. Contact the Sahulat administrator for help.'
+        : ''
     return (
       <motion.main
-        className="auth-page"
+        className={`auth-page ${theme === 'dark' ? 'theme-dark' : ''}`}
         initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.4, ease: 'easeOut' }}
@@ -504,15 +564,18 @@ function App() {
         >
           <div className="auth-topline">
             <span>Pakistan’s everyday services platform</span>
-            <motion.button
-              type="button"
-              className="text-button"
-              onClick={() => { setAuthMode(isRegister ? 'login' : 'register'); setPassword('') }}
-              whileHover={shouldReduceMotion ? undefined : { scale: 1.03 }}
-              whileTap={shouldReduceMotion ? undefined : { scale: 0.97 }}
-            >
-              {isRegister ? 'Sign in' : 'Create an account'} <span>↗</span>
-            </motion.button>
+            <div className="auth-topline-actions">
+              <ThemeToggle theme={theme} onToggle={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')} shouldReduceMotion={shouldReduceMotion} />
+              <motion.button
+                type="button"
+                className="text-button"
+                onClick={() => { setAuthMode(isRegister ? 'login' : 'register'); setPassword('') }}
+                whileHover={shouldReduceMotion ? undefined : { scale: 1.03 }}
+                whileTap={shouldReduceMotion ? undefined : { scale: 0.97 }}
+              >
+                {isRegister ? 'Sign in' : 'Create an account'} <span>↗</span>
+              </motion.button>
+            </div>
           </div>
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
@@ -526,6 +589,8 @@ function App() {
               <p className="eyebrow green-eyebrow">{isRegister ? 'A FRESH START' : 'WELCOME HOME'}</p>
               <h2>{isRegister ? 'Let’s get you started.' : 'The little things, handled.'}</h2>
               <p className="auth-intro">{isRegister ? 'Create your free Sahulat account in just a moment.' : 'Sign in to book a service, follow your booking and make yourself at home.'}</p>
+              {isRegister && <p className="auth-approval-note">Every customer and provider account is reviewed by the Sahulat administrator before access is enabled.</p>}
+              {oauthNotice && <p className="auth-signin-notice" role="status">{oauthNotice}</p>}
               <motion.form
                 onSubmit={runAuth}
                 className="form-grid"
@@ -545,7 +610,6 @@ function App() {
                     <select value={accountRole} onChange={(event) => setAccountRole(event.target.value)}>
                       <option value="customer">A customer</option>
                       <option value="provider">A service provider</option>
-                      <option value="admin">An administrator (invite required)</option>
                     </select>
                   </motion.label>
                 )}
@@ -557,12 +621,6 @@ function App() {
                   <span>Password</span>
                   <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={isRegister ? 'new-password' : 'current-password'} minLength={isRegister ? 8 : undefined} placeholder="At least 8 characters" required />
                 </motion.label>
-                {isRegister && accountRole === 'admin' && (
-                  <motion.label className="form-field full-field" variants={slideUp}>
-                    <span>One-time admin invite code</span>
-                    <input value={inviteCode} onChange={(event) => setInviteCode(event.target.value)} autoComplete="off" required />
-                  </motion.label>
-                )}
                 <motion.button
                   className="primary-button full-field"
                   type="submit"
@@ -606,7 +664,7 @@ function App() {
   const tabs = [
     ...(isCustomer ? [{ id: 'discover', label: 'Discover' }, { id: 'bookings', label: 'My bookings' }, { id: 'wallet', label: 'My wallet' }] : []),
     ...(isProvider ? [{ id: 'jobs', label: 'My jobs' }, { id: 'provider', label: 'Provider profile' }] : []),
-    ...(isAdmin ? [{ id: 'overview', label: 'Overview' }, { id: 'providers', label: 'Providers' }, { id: 'all-bookings', label: 'Bookings' }] : []),
+    ...(isAdmin ? [{ id: 'overview', label: 'Overview' }, { id: 'accounts', label: 'Account requests' }, { id: 'providers', label: 'Providers' }, { id: 'all-bookings', label: 'Bookings' }] : []),
   ]
   const heading = {
     discover: 'A little help goes a long way.',
@@ -615,12 +673,13 @@ function App() {
     jobs: 'Good work starts with good care.',
     provider: 'Your provider profile.',
     overview: 'A better-run marketplace.',
+    accounts: 'Review who can join Sahulat.',
     providers: 'Good people, carefully verified.',
     'all-bookings': 'The whole marketplace, at a glance.',
   }[tab] || 'Welcome to Sahulat.'
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${theme === 'dark' ? 'theme-dark' : ''}`}>
       <motion.header
         className="site-header"
         initial={shouldReduceMotion ? false : { opacity: 0, y: -14 }}
@@ -645,8 +704,9 @@ function App() {
           ))}
         </nav>
         <div className="header-actions">
-          <button className="icon-button notification-button" aria-label="Notifications" onClick={() => setShowNotifications((show) => !show)}>
-            <span className="bell-icon" aria-hidden="true" />{unreadCount > 0 && <span className="notification-count">{unreadCount > 9 ? '9+' : unreadCount}</span>}
+          <ThemeToggle theme={theme} onToggle={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')} shouldReduceMotion={shouldReduceMotion} />
+          <button className="icon-button notification-button" aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ''}`} aria-expanded={showNotifications} aria-controls="notifications-panel" onClick={() => setShowNotifications((show) => !show)}>
+            <span className="bell-icon" aria-hidden="true" />{unreadCount > 0 && <span className="notification-count" aria-live="polite">{unreadCount > 9 ? '9+' : unreadCount}</span>}
           </button>
           <div className="profile-chip"><span className="avatar">{user.username?.slice(0, 1).toUpperCase()}</span><span>{user.username}</span><button aria-label="Sign out" onClick={logout}>↗</button></div>
         </div>
@@ -656,6 +716,7 @@ function App() {
         {showNotifications && (
         <motion.aside
           className="notification-panel"
+          id="notifications-panel"
           initial={shouldReduceMotion ? false : { opacity: 0, y: -8, scale: 0.98 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={shouldReduceMotion ? undefined : { opacity: 0, y: -6, scale: 0.99 }}
@@ -697,7 +758,7 @@ function App() {
           <div><p className="eyebrow green-eyebrow">{isAdmin ? 'MARKETPLACE MANAGEMENT' : isProvider ? 'YOUR SAHULAT WORKSPACE' : tab === 'discover' ? 'A GOOD PLACE TO START' : 'YOUR SAHULAT SPACE'}</p><h2>{tab === 'discover' ? 'What can we help with?' : heading}</h2></div>
           {tab === 'discover' && <div className="service-search"><span>⌕</span><input aria-label="Search services" placeholder="Find a service…" value={search} onChange={(event) => setSearch(event.target.value)} /></div>}
           {tab === 'wallet' && <button className="primary-button compact-button" onClick={topUpWallet}>＋ Add funds</button>}
-          {tab === 'overview' && <button className="primary-button compact-button" onClick={createAdminInvite}>＋ Invite admin</button>}
+          {tab === 'accounts' && <span className="result-count">{accountRequests.filter((account) => account.accountStatus === 'pending').length} awaiting review</span>}
         </Reveal>
 
         {tab === 'discover' && (
@@ -728,7 +789,7 @@ function App() {
         {tab === 'bookings' && (
           <section className="content-card">
             <div className="card-title-row"><div><h3>Your service timeline</h3><p>Every update, from the first request to the finished job.</p></div><span className="result-count">{bookings.length} {bookings.length === 1 ? 'booking' : 'bookings'}</span></div>
-            <BookingList bookings={bookings} user={user} onStatus={changeBookingStatus} onPay={payForBooking} animatedRows />
+            <BookingList bookings={bookings} user={user} onStatus={changeBookingStatus} onPay={payForBooking} onReview={submitBookingReview} animatedRows />
           </section>
         )}
 
@@ -788,12 +849,17 @@ function App() {
                 View profile ↗
               </motion.button>
             </motion.section>
-            <section className="content-card"><div className="card-title-row"><div><h3>Available jobs & your work</h3><p>Accept a request that matches your service category.</p></div></div><BookingList bookings={bookings} user={user} onStatus={changeBookingStatus} onPay={payForBooking} animatedRows /></section>
+            <section className="content-card"><div className="card-title-row"><div><h3>Available jobs & your work</h3><p>Accept a request that matches your service category.</p></div></div><BookingList bookings={bookings} user={user} onStatus={changeBookingStatus} onPay={payForBooking} onReview={submitBookingReview} animatedRows /></section>
           </>
         )}
 
         {tab === 'provider' && isProvider && (
-          <Reveal className="two-column-layout" variants={staggerContainer}>
+          <>
+            <section className="content-card provider-rating-card">
+              <div className="card-title-row"><div><h3>Customer reviews</h3><p>Feedback from customers after completed bookings.</p></div><span className="provider-rating-summary"><strong>{providerRating.average.toFixed(1)}</strong><span aria-label={`${providerRating.average.toFixed(1)} out of 5 stars`}>★★★★★</span><small>{providerRating.count} {providerRating.count === 1 ? 'review' : 'reviews'}</small></span></div>
+              {providerReviews.length ? <div className="provider-review-list">{providerReviews.map((item) => <article className="provider-feedback" key={item._id}><div><strong>{item.customerId?.username || 'Customer'}</strong><span className="review-stars" aria-label={`${item.review.rating} out of 5 stars`}>{'★'.repeat(item.review.rating)}{'☆'.repeat(5 - item.review.rating)}</span></div><p>{item.review.comment || 'No written comment.'}</p><small>{item.serviceName} · {item.bookingNumber}</small></article>)}</div> : <p className="muted-copy">No reviews yet. Completed jobs can receive a customer rating here.</p>}
+            </section>
+            <Reveal className="two-column-layout" variants={staggerContainer}>
             <motion.section className="content-card" variants={slideUp}>
               <div className="card-title-row"><div><h3>Tell us about your work</h3><p>Help nearby customers find a trusted professional.</p></div></div>
               <form className="provider-form" onSubmit={saveProviderProfile}>
@@ -818,7 +884,8 @@ function App() {
               <div className="verification-status"><span className={`status-dot ${profile?.verificationStatus || 'pending'}`} /><span><strong>{profile?.verificationStatus === 'verified' ? 'Verified' : profile?.verificationStatus === 'rejected' ? 'Needs an update' : 'Awaiting review'}</strong><small>Documents stay private in Sahulat.</small></span></div>
               {providerDocuments.length > 0 && <div className="uploaded-documents"><strong>Your uploaded documents</strong>{providerDocuments.map((item) => <span key={item._id}>✓ {item.originalName}</span>)}</div>}
             </motion.section>
-          </Reveal>
+            </Reveal>
+          </>
         )}
 
         {tab === 'overview' && isAdmin && (
@@ -829,11 +896,31 @@ function App() {
               <Metric label="Providers to review" value={adminMetrics?.pendingProviders ?? '—'} icon="✳" />
               <Metric label="Simulated revenue" value={money(adminMetrics?.simulatedRevenue)} icon="₨" />
             </div>
+            <AdminCharts charts={adminCharts} />
             <motion.section className="content-card" initial={shouldReduceMotion ? false : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease: 'easeOut' }}>
               <div className="card-title-row"><div><h3>Latest bookings</h3><p>A live pulse on services across Sahulat.</p></div><motion.button className="text-button" onClick={() => setTab('all-bookings')} whileHover={shouldReduceMotion ? undefined : { scale: 1.03 }} whileTap={shouldReduceMotion ? undefined : { scale: 0.97 }}>All bookings ↗</motion.button></div>
               <BookingList bookings={bookings} user={user} onStatus={changeBookingStatus} onPay={payForBooking} animatedRows />
             </motion.section>
           </>
+        )}
+
+        {tab === 'accounts' && isAdmin && (
+          <section className="content-card">
+            <div className="card-title-row"><div><h3>Account requests</h3><p>Approve customers and providers before they can use the marketplace.</p></div><span className="result-count">{accountRequests.filter((account) => account.accountStatus === 'pending').length} awaiting review</span></div>
+            {accountRequests.length ? <div className="provider-list">{accountRequests.map((account) => (
+              <article className="provider-review-card account-review-card" key={account._id}>
+                <div className="provider-review-main">
+                  <span className="avatar large-avatar">{account.username.slice(0, 1).toUpperCase()}</span>
+                  <div><h3>{account.username}</h3><p>{account.email}</p><small>{account.role === 'user' ? 'customer' : account.role} · Requested {dateLabel(account.createdAt)}</small></div>
+                  <span className={`status-badge ${account.accountStatus}`}>{account.accountStatus}</span>
+                </div>
+                <div className="review-actions">
+                  {account.accountStatus === 'pending' && <motion.button className="secondary-button" onClick={() => reviewAccountRequest(account, 'rejected')} whileHover={shouldReduceMotion ? undefined : { scale: 1.03 }} whileTap={shouldReduceMotion ? undefined : { scale: 0.97 }}>Reject</motion.button>}
+                  <motion.button className="primary-button" onClick={() => reviewAccountRequest(account, 'approved')} whileHover={shouldReduceMotion ? undefined : { scale: 1.03 }} whileTap={shouldReduceMotion ? undefined : { scale: 0.97 }}>{account.accountStatus === 'rejected' ? 'Approve account' : '✓ Approve'}</motion.button>
+                </div>
+              </article>
+            ))}</div> : <EmptyState title="No account requests." message="New customer and provider sign-ups will appear here for review." />}
+          </section>
         )}
 
         {tab === 'providers' && isAdmin && (
@@ -852,9 +939,9 @@ function App() {
 
         {(tab === 'all-bookings' && isAdmin) && (
           <motion.section className="content-card" initial={shouldReduceMotion ? false : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease: 'easeOut' }}>
-            <div className="card-title-row"><div><h3>Marketplace bookings</h3><p>Recent requests, ownership and current service status.</p></div><span className="result-count">{filteredAdminBookings.length} shown</span></div>
+            <div className="card-title-row"><div><h3>Marketplace bookings</h3><p>Recent requests, ownership and current service status.</p></div><div className="booking-export-actions"><span className="result-count">{filteredAdminBookings.length} shown</span><a className="secondary-button export-button" href={`${API_BASE_URL}/api/admin/bookings/export.csv?${new URLSearchParams({ status: bookingFilter, category: bookingCategory, q: bookingQuery })}`}>Download CSV ↓</a></div></div>
             <div className="admin-booking-filters"><label className="service-search"><span>⌕</span><input aria-label="Search bookings by service, customer, or area" placeholder="Booking, service, customer, area…" value={bookingQuery} onChange={(event) => setBookingQuery(event.target.value)} /></label><select aria-label="Filter bookings by status" value={bookingFilter} onChange={(event) => setBookingFilter(event.target.value)}><option value="all">All statuses</option>{Object.entries(statusNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><select aria-label="Filter bookings by category" value={bookingCategory} onChange={(event) => setBookingCategory(event.target.value)}><option value="all">All categories</option><option value="Home">Home</option><option value="Health">Health</option></select></div>
-            <BookingList bookings={filteredAdminBookings} user={user} onStatus={changeBookingStatus} onPay={payForBooking} animatedRows />
+            <BookingList bookings={filteredAdminBookings} user={user} onStatus={changeBookingStatus} onPay={payForBooking} onReview={submitBookingReview} animatedRows />
           </motion.section>
         )}
 
@@ -900,7 +987,7 @@ function App() {
   )
 }
 
-function BookingList({ bookings, user, onStatus, onPay, animatedRows = false }) {
+function BookingList({ bookings, user, onStatus, onPay, onReview, animatedRows = false }) {
   const shouldReduceMotion = useReducedMotion()
   if (!bookings.length) return <EmptyState title="Nothing on the calendar just yet." message={user.role === 'customer' ? 'Explore services and book the help you need.' : 'New matching work will appear here.'} />
   const isProvider = user.role === 'provider'
@@ -927,12 +1014,28 @@ function BookingList({ bookings, user, onStatus, onPay, animatedRows = false }) 
             <div className="booking-main"><div className="booking-title-line"><h3>{booking.serviceName}</h3><span className={`status-badge ${booking.status}`}>{statusNames[booking.status]}</span></div>
               <p>{booking.bookingNumber} · {dateLabel(booking.scheduledAt)}</p>
               <small>{isProvider ? `${booking.customerId?.username || (isAvailable ? 'Customer details shared after accepting' : 'Customer')} · ${booking.address || 'Address shared after accepting'}` : isAdmin ? `${booking.customerId?.username || 'Customer'}${booking.providerId ? ` · ${booking.providerId.username}` : ''}` : booking.address}</small>
-              {booking.history?.length > 1 && <div className="booking-timeline">{booking.history.slice(-3).map((entry, index) => <span key={`${entry.status}-${entry.createdAt || index}`}><i />{statusNames[entry.status]}</span>)}</div>}
+              {booking.history?.length > 0 && (
+                <div className="booking-timeline" aria-label={`Timeline for booking ${booking.bookingNumber}`}>
+                  {booking.history.map((entry, index) => (
+                    <span className="booking-timeline-item" key={`${entry.status}-${entry.createdAt || index}`}>
+                      <i aria-hidden="true" />
+                      <span className="booking-timeline-copy">
+                        <strong>{statusNames[entry.status] || entry.status}</strong>
+                        {entry.note && <small>{entry.note}</small>}
+                        {entry.createdAt && <time dateTime={entry.createdAt}>{dateLabel(entry.createdAt)}</time>}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="booking-side"><strong>{money(booking.amount)}</strong>{booking.paymentStatus === 'paid' && <small className="paid-note">✓ Paid</small>}
               {isProvider && isAvailable && <button className="small-action" onClick={() => onStatus(booking, 'accepted')}>Accept job ↗</button>}
               {isProvider && !isAvailable && isAssignedProvider && nextStatus && <button className="small-action" onClick={() => onStatus(booking, nextStatus)}>{nextStatus === 'completed' ? 'Complete job' : `Mark ${statusNames[nextStatus].toLowerCase()}`} ↗</button>}
               {user.role === 'customer' && booking.paymentStatus !== 'paid' && booking.status !== 'cancelled' && <button className="small-action" onClick={() => onPay(booking)}>Pay from wallet ↗</button>}
+              {user.role === 'customer' && booking.status === 'completed' && booking.providerId && (booking.review
+                ? <small className="review-submitted" aria-label={`Rated ${booking.review.rating} out of 5 stars`}>{'★'.repeat(booking.review.rating)}{'☆'.repeat(5 - booking.review.rating)} Rated</small>
+                : <button className="small-action" onClick={() => onReview(booking)}>Rate service ★</button>)}
               {canCancel && <button className="cancel-action" onClick={() => onStatus(booking, 'cancelled')}>Cancel</button>}
               {isAdmin && <small className="admin-booking-note">{booking.paymentStatus === 'paid' ? 'Paid' : 'Unpaid'}</small>}
             </div>
@@ -946,6 +1049,69 @@ function BookingList({ bookings, user, onStatus, onPay, animatedRows = false }) 
 function Metric({ label, value, icon }) {
   const shouldReduceMotion = useReducedMotion()
   return <motion.article className="metric-card" initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.2 }} transition={{ duration: 0.45, ease: 'easeOut' }}><span className="metric-icon">{icon}</span><small>{label}</small><strong>{value}</strong><span className="metric-foot">LIVE MARKETPLACE</span></motion.article>
+}
+
+function AdminCharts({ charts }) {
+  const monthlyData = charts.monthlyBookings || []
+  const monthMap = new Map(monthlyData.map((item) => [item.month, item.count]))
+  const monthCursor = new Date()
+  monthCursor.setUTCDate(1)
+  const months = Array.from({ length: 6 }, (_, index) => {
+    const date = new Date(Date.UTC(monthCursor.getUTCFullYear(), monthCursor.getUTCMonth() - 5 + index, 1))
+    const key = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`
+    return { label: date.toLocaleDateString('en', { month: 'short', timeZone: 'UTC' }), count: monthMap.get(key) || 0 }
+  })
+  const categories = ['Home', 'Health'].map((category) => ({
+    label: category,
+    count: charts.categoryBookings.find((item) => item.category === category)?.count || 0,
+  }))
+  const maxMonthly = Math.max(...months.map((item) => item.count), 1)
+  const maxCategory = Math.max(...categories.map((item) => item.count), 1)
+
+  return (
+    <Reveal className="admin-chart-grid" variants={staggerContainer}>
+      <motion.section className="content-card admin-chart-card" variants={slideUp}>
+        <div className="card-title-row"><div><h3>Booking activity</h3><p>Bookings created in the last six months.</p></div></div>
+        <svg className="admin-chart" viewBox="0 0 600 190" role="img" aria-label={`Monthly booking counts: ${months.map((item) => `${item.label} ${item.count}`).join(', ')}`}>
+          <line x1="25" y1="150" x2="585" y2="150" className="chart-axis" />
+          {months.map((item, index) => {
+            const height = item.count / maxMonthly * 112
+            const x = 43 + index * 92
+            return <g key={item.label}><rect className="chart-bar" x={x} y={150 - height} width="48" height={Math.max(height, 2)} rx="5" /><text className="chart-value" x={x + 24} y={Math.max(150 - height - 8, 17)} textAnchor="middle">{item.count}</text><text className="chart-label" x={x + 24} y="170" textAnchor="middle">{item.label}</text></g>
+          })}
+        </svg>
+      </motion.section>
+      <motion.section className="content-card admin-chart-card" variants={slideUp}>
+        <div className="card-title-row"><div><h3>Service categories</h3><p>Marketplace demand by category.</p></div></div>
+        <svg className="admin-chart" viewBox="0 0 600 190" role="img" aria-label={`Bookings by category: ${categories.map((item) => `${item.label} ${item.count}`).join(', ')}`}>
+          <line x1="25" y1="150" x2="585" y2="150" className="chart-axis" />
+          {categories.map((item, index) => {
+            const height = item.count / maxCategory * 112
+            const x = 150 + index * 190
+            return <g key={item.label}><rect className={index === 0 ? 'chart-bar' : 'chart-bar chart-bar-secondary'} x={x} y={150 - height} width="90" height={Math.max(height, 2)} rx="5" /><text className="chart-value" x={x + 45} y={Math.max(150 - height - 8, 17)} textAnchor="middle">{item.count}</text><text className="chart-label" x={x + 45} y="170" textAnchor="middle">{item.label}</text></g>
+          })}
+        </svg>
+      </motion.section>
+    </Reveal>
+  )
+}
+
+function ThemeToggle({ theme, onToggle, shouldReduceMotion }) {
+  const nextTheme = theme === 'dark' ? 'light' : 'dark'
+  return (
+    <motion.button
+      type="button"
+      className="icon-button theme-toggle"
+      aria-label={`Switch to ${nextTheme} mode`}
+      aria-pressed={theme === 'dark'}
+      title={`Switch to ${nextTheme} mode`}
+      onClick={onToggle}
+      whileHover={shouldReduceMotion ? undefined : { scale: 1.08, rotate: 8 }}
+      whileTap={shouldReduceMotion ? undefined : { scale: 0.94 }}
+    >
+      <span aria-hidden="true">{theme === 'dark' ? '☼' : '☾'}</span>
+    </motion.button>
+  )
 }
 
 function EmptyState({ title, message }) {

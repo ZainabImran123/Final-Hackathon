@@ -1,0 +1,164 @@
+{
+  "info": {
+    "_postman_id": "d244bea1-f152-4d05-b19d-71a14a34200e",
+    "name": "Sahulat Marketplace",
+    "description": "Local Sahulat API workflows. Run the matching Login request first; Postman retains the HttpOnly session cookie for requests to the same API host. The seeded demo accounts and local-only password are documented in the repository README.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:5000/api" },
+    { "key": "customerEmail", "value": "demo.customer@sahulat.local" },
+    { "key": "providerEmail", "value": "demo.provider@sahulat.local" },
+    { "key": "adminEmail", "value": "zainabimran@gmail.com" },
+    { "key": "adminUsername", "value": "sahulat.admin" },
+    { "key": "adminBootstrapInvite", "value": "" },
+    { "key": "password", "value": "" },
+    { "key": "bookingId", "value": "" },
+    { "key": "scheduledAt", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Authentication",
+      "item": [
+        {
+          "name": "Login as customer",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{customerEmail}}\",\n  \"password\": \"{{password}}\"\n}" },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "Login as provider",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{providerEmail}}\",\n  \"password\": \"{{password}}\"\n}" },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "Login as admin",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{adminEmail}}\",\n  \"password\": \"{{password}}\"\n}" },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "Bootstrap the single admin (one-time, before any admin exists)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{adminUsername}}\",\n  \"email\": \"{{adminEmail}}\",\n  \"password\": \"{{password}}\",\n  \"inviteCode\": \"{{adminBootstrapInvite}}\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/register-admin"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Customer bookings and notifications",
+      "item": [
+        {
+          "name": "Create future home-cleaning booking",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.collectionVariables.set('scheduledAt', new Date(Date.now() + 86400000).toISOString());"]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Booking was created', function () { pm.response.to.have.status(201); });",
+                  "if (pm.response.code === 201) pm.collectionVariables.set('bookingId', pm.response.json().booking._id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"serviceId\": \"home-cleaning\",\n  \"scheduledAt\": \"{{scheduledAt}}\",\n  \"address\": \"Demo address, Lahore\",\n  \"notes\": \"Postman demo booking\"\n}"
+            },
+            "url": "{{baseUrl}}/bookings"
+          }
+        },
+        {
+          "name": "List my bookings",
+          "request": { "method": "GET", "url": "{{baseUrl}}/bookings" }
+        },
+        {
+          "name": "Get booking and status history",
+          "request": { "method": "GET", "url": "{{baseUrl}}/bookings/{{bookingId}}" }
+        },
+        {
+          "name": "Review completed booking",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"rating\": 5,\n  \"comment\": \"Friendly and professional service.\"\n}" },
+            "url": "{{baseUrl}}/bookings/{{bookingId}}/review"
+          }
+        },
+        {
+          "name": "List notifications",
+          "request": { "method": "GET", "url": "{{baseUrl}}/notifications" }
+        }
+      ]
+    },
+    {
+      "name": "Provider jobs",
+      "item": [
+        {
+          "name": "List matching and assigned jobs",
+          "request": { "method": "GET", "url": "{{baseUrl}}/bookings" }
+        },
+        {
+          "name": "Accept booking",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"status\": \"accepted\"\n}" },
+            "url": "{{baseUrl}}/bookings/{{bookingId}}/status"
+          }
+        },
+        {
+          "name": "List my customer reviews",
+          "request": { "method": "GET", "url": "{{baseUrl}}/provider/reviews" }
+        }
+      ]
+    },
+    {
+      "name": "Admin marketplace",
+      "item": [
+        {
+          "name": "Admin overview and charts",
+          "request": { "method": "GET", "url": "{{baseUrl}}/admin/overview" }
+        },
+        {
+          "name": "List marketplace bookings",
+          "request": { "method": "GET", "url": "{{baseUrl}}/admin/bookings" }
+        },
+        {
+          "name": "Export bookings CSV",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/admin/bookings/export.csv?status=all&category=all&q="
+          }
+        }
+      ]
+    }
+  ]
+}

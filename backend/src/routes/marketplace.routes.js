@@ -12,8 +12,8 @@ import WalletTransaction from "../models/wallet-transaction.model.js"
 import AdminInvite from "../models/admin-invite.model.js"
 import { authenticateToken, requireRole } from "../middlewares/auth.middleware.js"
 import { createSession, publicUser } from "../controllers/auth.controller.js"
-import { emitToAdmins, emitToProviders, emitToUser } from "../realtime/socket.js"
-import { actorRole, bookingTransitions, canAccessBooking, providerBookingView } from "../services/booking-access.js"
+import { actorRole, bookingTransitions, canAccessBooking, canReviewBooking, providerBookingView } from "../services/booking-access.js"
+import { escapeCsvCell } from "../services/csv.js"
 
 const router = express.Router()
 const upload = multer({
@@ -64,14 +64,13 @@ function safeUser(user) {
         username: user.username,
         email: user.email,
         role: user.role === "user" ? "customer" : user.role,
+        accountStatus: user.accountStatus || "approved",
         walletBalance: user.walletBalance ?? 0
     }
 }
 
-async function notifyUser(userId, title, message, bookingId = null) {
-    const notification = await Notification.create({ userId, title, message, bookingId })
-    emitToUser(userId.toString(), "notification:new", notification)
-    return notification
+async function notifyUser(userId, title, message, bookingId = null, accountId = null) {
+    return Notification.create({ userId, title, message, bookingId, accountId })
 }
 
 function getService(id) {
@@ -94,8 +93,14 @@ router.post("/auth/register-admin", async (req, res) => {
     const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : ""
     const password = typeof req.body?.password === "string" ? req.body.password : ""
     const inviteCode = typeof req.body?.inviteCode === "string" ? req.body.inviteCode.trim() : ""
-    if (!/^[a-zA-Z0-9._-]{3,30}$/.test(username) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 8 || !inviteCode) {
-        return res.status(400).json({ message: "Enter a valid username, email, password, and admin invite code." })
+    if (!process.env.ADMIN_EMAIL || email !== process.env.ADMIN_EMAIL.trim().toLowerCase()) {
+        return res.status(403).json({ message: "Only the configured administrator email can create the single admin account." })
+    }
+    if (!/^[a-zA-Z0-9._-]{3,30}$/.test(username) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 12 || !inviteCode) {
+        return res.status(400).json({ message: "Enter a valid username, configured admin email, password of at least 12 characters, and one-time invite code." })
+    }
+    if (await userModel.exists({ role: "admin" })) {
+        return res.status(409).json({ message: "The Sahulat administrator account has already been created." })
     }
     if (await userModel.findOne({ $or: [{ username }, { email }] })) {
         return res.status(409).json({ message: "An account with that username or email already exists." })
@@ -126,7 +131,8 @@ router.post("/auth/register-admin", async (req, res) => {
             username,
             email,
             password: await bcrypt.hash(password, 10),
-            role: "admin"
+            role: "admin",
+            accountStatus: "approved"
         })
         invite.usedBy = user._id
         await invite.save()
@@ -146,7 +152,7 @@ router.get("/dashboard", authenticateToken, async (req, res) => {
     const role = actorRole(req.user)
     const profile = role === "provider" ? await ProviderProfile.findOne({ userId }).lean() : null
     const [user, bookings, unreadCount] = await Promise.all([
-        userModel.findById(userId).select("username email role walletBalance"),
+        userModel.findById(userId).select("username email role accountStatus walletBalance"),
         role === "admin"
             ? Booking.find().sort({ createdAt: -1 }).limit(50).populate("customerId", "username email").populate("providerId", "username").lean()
             : role === "provider"
@@ -182,9 +188,6 @@ router.post("/bookings", authenticateToken, requireRole("customer", "user"), asy
         notes,
         history: [{ status: "requested", actorId: req.user.id, actorRole: "customer", note: "Booking requested." }]
     })
-    const updateEvent = { bookingId: booking._id, status: booking.status }
-    emitToAdmins("booking:updated", updateEvent)
-    emitToProviders("booking:updated", updateEvent)
     const providers = await ProviderProfile.find({ verificationStatus: "verified", serviceCategories: service.category }).select("userId").lean()
     await Promise.all(providers.map((provider) => notifyUser(provider.userId, "A new service request", `${service.name} is available in your area.`, booking._id)))
     return res.status(201).json({ booking: publicBooking(booking) })
@@ -218,6 +221,32 @@ router.get("/bookings/:id", authenticateToken, async (req, res) => {
     if (!booking) return res.status(404).json({ message: "Booking not found." })
     if (!canAccessBooking(req.user, booking)) return res.status(403).json({ message: "You cannot view this booking." })
     return res.json({ booking, history: booking.history })
+})
+
+router.post("/bookings/:id/review", authenticateToken, requireRole("customer", "user"), async (req, res) => {
+    const rating = Number(req.body?.rating)
+    const comment = typeof req.body?.comment === "string" ? req.body.comment.trim() : ""
+    if (!mongoose.isValidObjectId(req.params.id) || !Number.isInteger(rating) || rating < 1 || rating > 5 || comment.length > 500) {
+        return res.status(400).json({ message: "Choose a rating from 1 to 5 and keep your comment under 500 characters." })
+    }
+
+    const existing = await Booking.findById(req.params.id).select("customerId providerId status review")
+    if (!existing) return res.status(404).json({ message: "Booking not found." })
+    if (existing.customerId.toString() !== req.user.id) return res.status(403).json({ message: "You can only review your own bookings." })
+    if (existing.status !== "completed" || !existing.providerId) return res.status(409).json({ message: "Only completed bookings with an assigned provider can be reviewed." })
+    if (!canReviewBooking(req.user, existing)) return res.status(409).json({ message: "This booking has already been reviewed." })
+
+    const booking = await Booking.findOneAndUpdate(
+        { _id: req.params.id, customerId: req.user.id, providerId: { $ne: null }, status: "completed", review: null },
+        { $set: { review: { rating, comment, createdAt: new Date() } } },
+        { new: true, runValidators: true }
+    )
+    if (!booking) {
+        return res.status(409).json({ message: "This booking changed or has already been reviewed." })
+    }
+
+    await notifyUser(booking.providerId, "A new customer review", `You received a ${rating}-star review for ${booking.serviceName}.`, booking._id)
+    return res.status(201).json({ review: booking.review })
 })
 
 router.patch("/bookings/:id/status", authenticateToken, async (req, res) => {
@@ -260,10 +289,6 @@ router.patch("/bookings/:id/status", authenticateToken, async (req, res) => {
     const changed = await Booking.findOneAndUpdate(filter, update, { new: true, runValidators: true })
     if (!changed) return res.status(409).json({ message: "This booking changed just now. Refresh and try again." })
     const eventNote = note || `Booking ${statusLabels[nextStatus]}.`
-    const updateEvent = { bookingId: changed._id, status: nextStatus }
-    emitToAdmins("booking:updated", updateEvent)
-    emitToProviders("booking:updated", updateEvent)
-
     const recipientIds = new Set([changed.customerId.toString()])
     if (changed.providerId) recipientIds.add(changed.providerId.toString())
     recipientIds.delete(req.user.id)
@@ -390,7 +415,6 @@ router.post("/bookings/:id/pay", authenticateToken, requireRole("customer", "use
         { new: true }
     )
     if (!paidBooking) return res.status(409).json({ message: "Payment was recorded but the booking could not be updated. Contact support with your receipt." })
-    emitToAdmins("booking:updated", { bookingId: paidBooking._id, paymentStatus: paidBooking.paymentStatus })
     if (paidBooking.providerId) await notifyUser(paidBooking.providerId, "Booking paid", `${paidBooking.bookingNumber} has been paid by the customer.`, paidBooking._id)
     return res.json({ booking: paidBooking, transaction })
 })
@@ -427,7 +451,6 @@ router.put("/provider/profile", authenticateToken, requireRole("provider"), asyn
         { $set: { serviceCategories, phone, city, bio, verificationStatus: "pending", verifiedAt: null } },
         { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
     )
-    emitToAdmins("providers:updated", { providerId: req.user.id })
     return res.json({ profile })
 })
 
@@ -446,7 +469,6 @@ router.post("/provider/documents", authenticateToken, requireRole("provider"), u
     profile.verificationStatus = "pending"
     profile.verifiedAt = null
     await profile.save()
-    emitToAdmins("providers:updated", { providerId: req.user.id })
     return res.status(201).json({ document: { _id: document._id, originalName: document.originalName, size: document.size, createdAt: document.createdAt } })
 })
 
@@ -455,13 +477,85 @@ router.get("/provider/documents", authenticateToken, requireRole("provider"), as
     return res.json({ documents })
 })
 
+router.get("/provider/reviews", authenticateToken, requireRole("provider"), async (req, res) => {
+    const [reviews, summary] = await Promise.all([
+        Booking.find({ providerId: req.user.id, "review.rating": { $exists: true } })
+            .select("bookingNumber serviceName review customerId")
+            .populate("customerId", "username")
+            .sort({ "review.createdAt": -1 })
+            .limit(50)
+            .lean(),
+        Booking.aggregate([
+            { $match: { providerId: new mongoose.Types.ObjectId(req.user.id), "review.rating": { $exists: true } } },
+            { $group: { _id: null, count: { $sum: 1 }, average: { $avg: "$review.rating" } } }
+        ])
+    ])
+    return res.json({
+        reviews,
+        stats: { count: summary[0]?.count || 0, average: summary[0]?.average || 0 }
+    })
+})
+
+router.get("/admin/accounts", authenticateToken, requireRole("admin"), async (req, res) => {
+    const accounts = await userModel.find({
+        role: { $in: ["customer", "user", "provider"] },
+        accountStatus: { $in: ["pending", "rejected"] }
+    })
+        .select("username email role accountStatus createdAt")
+        .sort({ createdAt: -1 })
+        .limit(200)
+        .lean()
+    return res.json({ accounts })
+})
+
+router.patch("/admin/accounts/:id/status", authenticateToken, requireRole("admin"), async (req, res) => {
+    const status = req.body?.status
+    if (!mongoose.isValidObjectId(req.params.id) || !["approved", "rejected"].includes(status)) {
+        return res.status(400).json({ message: "Choose a valid account approval outcome." })
+    }
+    const account = await userModel.findOneAndUpdate(
+        {
+            _id: req.params.id,
+            role: { $in: ["customer", "user", "provider"] },
+            accountStatus: { $in: ["pending", "rejected"] }
+        },
+        { $set: { accountStatus: status } },
+        { new: true, runValidators: true }
+    ).select("username email role accountStatus createdAt")
+    if (!account) return res.status(404).json({ message: "Pending account request not found." })
+
+    await notifyUser(
+        account._id,
+        status === "approved" ? "Your account is approved" : "Your account request was declined",
+        status === "approved"
+            ? "You can now sign in to Sahulat."
+            : "Your account request was declined. Contact the Sahulat administrator if you believe this is a mistake.",
+        null,
+        account._id
+    )
+    return res.json({ account })
+})
+
 router.get("/admin/overview", authenticateToken, requireRole("admin"), async (req, res) => {
-    const [bookingCount, pendingProviders, users, revenue, bookings] = await Promise.all([
+    const monthStart = new Date()
+    monthStart.setUTCDate(1)
+    monthStart.setUTCHours(0, 0, 0, 0)
+    monthStart.setUTCMonth(monthStart.getUTCMonth() - 5)
+    const [bookingCount, pendingProviders, users, revenue, bookings, monthlyBookings, categoryBookings] = await Promise.all([
         Booking.countDocuments(),
         ProviderProfile.countDocuments({ verificationStatus: "pending" }),
         userModel.countDocuments(),
         WalletTransaction.aggregate([{ $match: { type: "booking_payment", status: "completed" } }, { $group: { _id: null, total: { $sum: "$amount" } } }]),
-        Booking.find().sort({ createdAt: -1 }).limit(8).populate("customerId", "username").populate("providerId", "username").lean()
+        Booking.find().sort({ createdAt: -1 }).limit(8).populate("customerId", "username").populate("providerId", "username").lean(),
+        Booking.aggregate([
+            { $match: { createdAt: { $gte: monthStart } } },
+            { $group: { _id: { year: { $year: "$createdAt" }, month: { $month: "$createdAt" } }, count: { $sum: 1 } } },
+            { $sort: { "_id.year": 1, "_id.month": 1 } }
+        ]),
+        Booking.aggregate([
+            { $group: { _id: "$category", count: { $sum: 1 } } },
+            { $sort: { _id: 1 } }
+        ])
     ])
     return res.json({
         metrics: {
@@ -471,7 +565,14 @@ router.get("/admin/overview", authenticateToken, requireRole("admin"), async (re
             simulatedRevenue: revenue[0]?.total || 0,
             activeBookings: await Booking.countDocuments({ status: { $in: ["requested", "accepted", "on_the_way", "in_progress"] } })
         },
-        bookings
+        bookings,
+        charts: {
+            monthlyBookings: monthlyBookings.map((item) => ({
+                month: `${item._id.year}-${String(item._id.month).padStart(2, "0")}`,
+                count: item.count
+            })),
+            categoryBookings: categoryBookings.map((item) => ({ category: item._id, count: item.count }))
+        }
     })
 })
 
@@ -514,17 +615,9 @@ router.patch("/admin/providers/:id/verification", authenticateToken, requireRole
         { new: true }
     ).populate("userId", "username email")
     if (!profile) return res.status(404).json({ message: "Provider profile not found." })
-    emitToAdmins("providers:updated", { providerId: req.params.id })
     await notifyUser(profile.userId._id, status === "verified" ? "You’re verified" : "Provider application update",
         status === "verified" ? "Your provider profile is verified. You can now accept service requests." : "Your provider application needs an update. Please review your profile and documents.")
     return res.json({ profile })
-})
-
-router.post("/admin/invites", authenticateToken, requireRole("admin"), async (req, res) => {
-    const code = randomBytes(18).toString("base64url")
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
-    await AdminInvite.create({ codeHash: hash(code), expiresAt, createdBy: req.user.id })
-    return res.status(201).json({ code, expiresAt })
 })
 
 router.get("/admin/bookings", authenticateToken, requireRole("admin"), async (req, res) => {
@@ -533,6 +626,67 @@ router.get("/admin/bookings", authenticateToken, requireRole("admin"), async (re
         .populate("providerId", "username email")
         .lean()
     return res.json({ bookings })
+})
+
+router.get("/admin/bookings/export.csv", authenticateToken, requireRole("admin"), async (req, res) => {
+    const statuses = ["requested", "accepted", "on_the_way", "in_progress", "completed", "cancelled"]
+    if (["status", "category", "q"].some((key) => req.query[key] !== undefined && typeof req.query[key] !== "string")) {
+        return res.status(400).json({ message: "Choose valid booking export filters." })
+    }
+    const status = typeof req.query.status === "string" ? req.query.status : "all"
+    const category = typeof req.query.category === "string" ? req.query.category : "all"
+    const search = typeof req.query.q === "string" ? req.query.q.trim() : ""
+    if ((status !== "all" && !statuses.includes(status)) || !["all", "Home", "Health"].includes(category) || search.length > 100) {
+        return res.status(400).json({ message: "Choose valid booking export filters." })
+    }
+
+    const filter = {}
+    if (status !== "all") filter.status = status
+    if (category !== "all") filter.category = category
+    if (search) {
+        const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        const matchingUsers = await userModel.find({ username: { $regex: escaped, $options: "i" } }).distinct("_id")
+        filter.$or = [
+            { bookingNumber: { $regex: escaped, $options: "i" } },
+            { serviceName: { $regex: escaped, $options: "i" } },
+            { address: { $regex: escaped, $options: "i" } },
+            { customerId: { $in: matchingUsers } },
+            { providerId: { $in: matchingUsers } }
+        ]
+    }
+
+    res.set({
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="sahulat-bookings.csv"',
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff"
+    })
+    const columns = ["Booking", "Service", "Category", "Status", "Payment", "Amount (PKR)", "Scheduled at", "Created at", "Customer", "Provider"]
+    res.write(`${columns.map(escapeCsvCell).join(",")}\r\n`)
+    const cursor = Booking.find(filter)
+        .sort({ createdAt: -1 })
+        .select("bookingNumber serviceName category status paymentStatus amount scheduledAt createdAt customerId providerId")
+        .populate("customerId", "username")
+        .populate("providerId", "username")
+        .cursor()
+    for await (const booking of cursor) {
+        const row = [
+            booking.bookingNumber,
+            booking.serviceName,
+            booking.category,
+            booking.status,
+            booking.paymentStatus,
+            booking.amount,
+            booking.scheduledAt?.toISOString(),
+            booking.createdAt?.toISOString(),
+            booking.customerId?.username,
+            booking.providerId?.username
+        ]
+        if (!res.write(`${row.map(escapeCsvCell).join(",")}\r\n`)) {
+            await new Promise((resolve) => res.once("drain", resolve))
+        }
+    }
+    return res.end()
 })
 
 router.get("/wallet/receipt/:transactionId", authenticateToken, async (req, res) => {

@@ -3,6 +3,8 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { OAuth2Client } from "google-auth-library";
 import userModel from "../models/users.model.js";
+import Notification from "../models/notification.model.js";
+import { canSignIn } from "../services/account-access.js";
 
 const sessionDurationMs = 7 * 24 * 60 * 60 * 1000;
 const cookieOptions = {
@@ -24,6 +26,7 @@ function publicUser(user) {
         username: user.username,
         email: user.email,
         role: user.role === "user" ? "customer" : user.role,
+        accountStatus: user.accountStatus || "approved",
         walletBalance: user.walletBalance ?? 0
     };
 }
@@ -63,12 +66,18 @@ async function registerUser(req, res) {
 
         const hash = await bcrypt.hash(password, 10);
         const role = req.body?.role === "provider" ? "provider" : "customer";
-        const user = await userModel.create({ username, email, password: hash, role });
-        createSession(user, res);
+        const user = await userModel.create({ username, email, password: hash, role, accountStatus: "pending" });
+        const admins = await userModel.find({ role: "admin", accountStatus: { $ne: "rejected" } }).select("_id").lean();
+        await Notification.insertMany(admins.map((admin) => ({
+            userId: admin._id,
+            accountId: user._id,
+            title: "New account awaiting approval",
+            message: `${username} requested to join as a ${role}.`
+        })))
 
-        return res.status(201).json({
-            message: "Account created successfully.",
-            user: publicUser(user)
+        return res.status(202).json({
+            message: "Your account request was sent to the administrator. You can sign in after it is approved.",
+            accountStatus: "pending"
         });
     } catch (error) {
         if (error?.code === 11000) {
@@ -97,6 +106,12 @@ async function loginUser(req, res) {
         if (!user || !(await bcrypt.compare(password, user.password))) {
             return res.status(401).json({ message: "Invalid email or password." });
         }
+        if (!canSignIn(user)) return res.status(403).json({
+            code: user.accountStatus === "pending" ? "ACCOUNT_PENDING" : "ACCOUNT_REJECTED",
+            message: user.accountStatus === "pending"
+                ? "Your account is awaiting administrator approval."
+                : "This account request was declined. Contact the Sahulat administrator for help."
+        });
 
         createSession(user, res);
         return res.status(200).json({
@@ -157,12 +172,28 @@ async function loginWithGoogle(req, res) {
                 username,
                 email,
                 password,
-                googleId: profile.sub
+                googleId: profile.sub,
+                role: "customer",
+                accountStatus: "pending"
             });
+            const admins = await userModel.find({ role: "admin", accountStatus: { $ne: "rejected" } }).select("_id").lean();
+            await Notification.insertMany(admins.map((admin) => ({
+                userId: admin._id,
+                accountId: user._id,
+                title: "New account awaiting approval",
+                message: `${username} requested to join as a customer.`
+            })));
         } else if (!user.googleId) {
             user.googleId = profile.sub;
             await user.save();
         }
+
+        if (!canSignIn(user)) return res.status(403).json({
+            code: user.accountStatus === "pending" ? "ACCOUNT_PENDING" : "ACCOUNT_REJECTED",
+            message: user.accountStatus === "pending"
+                ? "Your account is awaiting administrator approval."
+                : "This account request was declined. Contact the Sahulat administrator for help."
+        });
 
         createSession(user, res);
         return res.status(200).json({

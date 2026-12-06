@@ -9,6 +9,7 @@ import {
     getCurrentUser,
 } from "../controllers/auth.controller.js";
 import { authenticateToken } from "../middlewares/auth.middleware.js";
+import { canSignIn } from "../services/account-access.js";
 
 const router = express.Router();
 const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
@@ -43,6 +44,10 @@ router.get(
         session: false,
     }),
     (req, res) => {
+        if (!canSignIn(req.user)) {
+            const reason = req.user.accountStatus === "pending" ? "account_pending" : "account_rejected";
+            return res.redirect(`${clientUrl}/?error=${reason}`);
+        }
         const token = jwt.sign({ id: req.user._id, role: req.user.role }, process.env.JWT_SECRET, {
             expiresIn: "7d",
         });

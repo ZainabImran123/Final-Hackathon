@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { actorRole, bookingTransitions, canAccessBooking, providerBookingView } from "../src/services/booking-access.js"
+import { actorRole, bookingTransitions, canAccessBooking, canReviewBooking, providerBookingView } from "../src/services/booking-access.js"
 
 const booking = {
     customerId: { _id: "customer-1" },
@@ -32,4 +32,13 @@ test("available requests hide customer identity, address, and notes until assign
     assert.equal(visible.address, null)
     assert.equal(visible.notes, "")
     assert.equal(providerBookingView(booking, "provider-1"), booking)
+})
+
+test("only the customer who owns a completed provider booking may submit one review", () => {
+    const completedBooking = { ...booking, status: "completed" }
+    assert.equal(canReviewBooking({ id: "customer-1", role: "customer" }, completedBooking), true)
+    assert.equal(canReviewBooking({ id: "other-customer", role: "customer" }, completedBooking), false)
+    assert.equal(canReviewBooking({ id: "customer-1", role: "provider" }, completedBooking), false)
+    assert.equal(canReviewBooking({ id: "customer-1", role: "customer" }, { ...completedBooking, status: "in_progress" }), false)
+    assert.equal(canReviewBooking({ id: "customer-1", role: "customer" }, { ...completedBooking, review: { rating: 5 } }), false)
 })

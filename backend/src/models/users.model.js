@@ -28,6 +28,12 @@ const userSchema = new mongoose.Schema({
         default: "customer",
         enum:["user","customer","provider","admin"]
     },
+    accountStatus: {
+        type: String,
+        enum: ["pending", "approved", "rejected"],
+        default: "approved",
+        index: true
+    },
     walletBalance: {
         type: Number,
         default: 0,
@@ -54,5 +60,6 @@ const userSchema = new mongoose.Schema({
         }
     }]
 })
+userSchema.index({ role: 1 }, { unique: true, partialFilterExpression: { role: "admin" } })
 const userModel = mongoose.model("user",userSchema)
 export default userModel

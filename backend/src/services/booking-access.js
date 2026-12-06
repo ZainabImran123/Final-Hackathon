@@ -23,6 +23,14 @@ export function canAccessBooking(actor, booking) {
     return false
 }
 
+export function canReviewBooking(actor, booking) {
+    return actorRole(actor) === "customer"
+        && idOf(booking.customerId) === idOf(actor.id || actor._id)
+        && booking.status === "completed"
+        && Boolean(idOf(booking.providerId))
+        && !booking.review
+}
+
 export function providerBookingView(booking, providerId) {
     const assignedProviderId = idOf(booking.providerId)
     if (assignedProviderId === idOf(providerId)) return booking

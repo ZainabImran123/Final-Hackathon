@@ -8,6 +8,12 @@ const historySchema = new mongoose.Schema({
     createdAt: { type: Date, default: Date.now }
 }, { _id: false })
 
+const reviewSchema = new mongoose.Schema({
+    rating: { type: Number, required: true, min: 1, max: 5 },
+    comment: { type: String, default: "", trim: true, maxlength: 500 },
+    createdAt: { type: Date, default: Date.now }
+}, { _id: false })
+
 const bookingSchema = new mongoose.Schema({
     bookingNumber: { type: String, required: true, unique: true },
     customerId: { type: mongoose.Schema.Types.ObjectId, ref: "user", required: true, index: true },
@@ -27,6 +33,7 @@ const bookingSchema = new mongoose.Schema({
     },
     paymentStatus: { type: String, enum: ["unpaid", "processing", "paid"], default: "unpaid" },
     paymentKey: { type: String, default: null },
+    review: { type: reviewSchema, default: null },
     history: { type: [historySchema], default: [] }
 }, { timestamps: true })
 
