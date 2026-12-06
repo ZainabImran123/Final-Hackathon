@@ -7,10 +7,12 @@ import Notification from "../models/notification.model.js";
 import { canSignIn, isConfiguredAdminEmail } from "../services/account-access.js";
 
 const sessionDurationMs = 7 * 24 * 60 * 60 * 1000;
+const useCrossSiteCookie = process.env.NODE_ENV === "production" || process.env.COOKIE_SAMESITE_NONE !== "false";
 const cookieOptions = {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
+    secure: useCrossSiteCookie,
+    sameSite: useCrossSiteCookie ? "none" : "lax",
+    path: "/",
     maxAge: sessionDurationMs
 };
 const googleClient = new OAuth2Client();
@@ -272,7 +274,8 @@ async function loginWithGoogle(req, res) {
 }
 
 function logoutUser(req, res) {
-    res.clearCookie("token", cookieOptions);
+    const { maxAge, ...clearOptions } = cookieOptions;
+    res.clearCookie("token", clearOptions);
     return res.status(200).json({ message: "Signed out successfully." });
 }
 
