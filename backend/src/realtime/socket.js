@@ -5,12 +5,33 @@ let io
 
 export function initializeRealtime(server) {
     const allowedOrigins = [...new Set([
-        ...(process.env.CLIENT_ORIGINS || process.env.CLIENT_URL || "http://localhost:5173").split(",").map((origin) => origin.trim()),
-        "https://final-hackathon-three-mu.vercel.app"
+        ...(process.env.CLIENT_ORIGINS || process.env.CLIENT_URL || "http://localhost:5173")
+            .split(",")
+            .map((origin) => origin.trim())
+            .filter(Boolean),
+        "https://final-hackathon-three-mu.vercel.app",
+        "https://final-hackathon-blzh4z8vr-zainab-team1.vercel.app",
     ])]
 
+    function isAllowedOrigin(origin) {
+        if (!origin) return true
+        if (allowedOrigins.includes(origin)) return true
+        try {
+            const { hostname, protocol } = new URL(origin)
+            return protocol === "https:" && hostname.endsWith(".vercel.app")
+        } catch {
+            return false
+        }
+    }
+
     io = new Server(server, {
-        cors: { origin: allowedOrigins, credentials: true }
+        cors: {
+            origin(origin, callback) {
+                if (isAllowedOrigin(origin)) return callback(null, true)
+                return callback(new Error("Origin is not allowed by CORS."))
+            },
+            credentials: true,
+        }
     })
 
     io.use((socket, next) => {
