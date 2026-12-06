@@ -175,8 +175,7 @@ router.post("/auth/register-admin", async (req, res) => {
 })
 
 router.get("/services", authenticateToken, requireRole("customer", "user"), async (_req, res) => {
-    const verifiedProviders = await ProviderProfile.find({ verificationStatus: "verified" }).distinct("userId")
-    const services = await Service.find({ status: "approved", providerId: { $in: verifiedProviders } }).sort({ createdAt: -1 }).lean()
+    const services = await Service.find({ status: "approved" }).sort({ createdAt: -1 }).lean()
     return res.json({ services: services.map(publicService) })
 })
 
@@ -237,7 +236,7 @@ router.post("/bookings", authenticateToken, requireRole("customer", "user"), asy
         ) return res.status(409).json({ message: "This idempotency key was already used for a different booking." })
     } else {
         const service = await Service.findOne({ _id: req.body.serviceId, status: "approved" }).lean()
-        if (!service || !(await ProviderProfile.exists({ userId: service.providerId, verificationStatus: "verified" }))) {
+        if (!service) {
             return res.status(404).json({ message: "That service is no longer available." })
         }
         try {

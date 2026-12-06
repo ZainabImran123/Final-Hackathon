@@ -56,7 +56,7 @@ Run the seed after configuring MongoDB:
 npm.cmd --prefix backend run seed:demo
 ```
 
-The seeded provider is verified for both service categories, and the customer starts with demo wallet funds. These are local demo conveniences, not production credentials or real payments. Do not put a fixed password in source code or commit `.env` files.
+The seeded provider is verified for both service categories, the customer starts with demo wallet funds, and six clearly labeled sample services are created as approved listings. These are local demo conveniences, not production credentials or real payments. Do not put a fixed password in source code or commit `.env` files.
 
 ## Booking demo run-through
 
