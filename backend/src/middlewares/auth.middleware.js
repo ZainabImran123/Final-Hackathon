@@ -1,7 +1,7 @@
 import jwt from "jsonwebtoken";
 
 export function authenticateToken(req,res,next){
-    const token = req.cookies.token;
+    const token = req.cookies?.token;
 
     if(!token) {
         return res.status(401).json({ message: "Unauthorized" });
@@ -9,11 +9,11 @@ export function authenticateToken(req,res,next){
 
     try{
         req.user = jwt.verify(token, process.env.JWT_SECRET)
+        if (req.user.role === "user") req.user.role = "customer"
         next()
-    }catch(err){
+    }catch{
         res.status(401).json({
-            message:"Invalid Token",
-            err: err.message
+            message:"Invalid or expired session."
         })
     }
 
@@ -25,4 +25,13 @@ export function requireAdmin(req,res,next){
         })
     }
     next()
+}
+
+export function requireRole(...roles) {
+    return (req, res, next) => {
+        if (!req.user || !roles.includes(req.user.role)) {
+            return res.status(403).json({ message: "You do not have permission to perform this action." })
+        }
+        next()
+    }
 }

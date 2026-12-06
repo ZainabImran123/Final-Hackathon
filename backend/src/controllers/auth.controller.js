@@ -23,7 +23,8 @@ function publicUser(user) {
         _id: user._id,
         username: user.username,
         email: user.email,
-        role: user.role
+        role: user.role === "user" ? "customer" : user.role,
+        walletBalance: user.walletBalance ?? 0
     };
 }
 
@@ -61,7 +62,8 @@ async function registerUser(req, res) {
         }
 
         const hash = await bcrypt.hash(password, 10);
-        const user = await userModel.create({ username, email, password: hash });
+        const role = req.body?.role === "provider" ? "provider" : "customer";
+        const user = await userModel.create({ username, email, password: hash, role });
         createSession(user, res);
 
         return res.status(201).json({
@@ -181,4 +183,15 @@ function logoutUser(req, res) {
     return res.status(200).json({ message: "Signed out successfully." });
 }
 
-export { registerUser, loginUser, logoutUser, loginWithGoogle };
+async function getCurrentUser(req, res) {
+    try {
+        const user = await userModel.findById(req.user.id).select("-password -googleId -walletOperations -cart");
+        if (!user) return res.status(401).json({ message: "Your account is no longer available." });
+        return res.json({ user: publicUser(user), walletBalance: user.walletBalance });
+    } catch (error) {
+        console.error("Could not load current user:", error);
+        return res.status(500).json({ message: "Unable to load your account right now." });
+    }
+}
+
+export { registerUser, loginUser, logoutUser, loginWithGoogle, getCurrentUser, createSession, cookieOptions, publicUser };

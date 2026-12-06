@@ -1,6 +1,6 @@
 import mongoose from "mongoose"
 
-const userSchema= new mongoose.Schema({
+const userSchema = new mongoose.Schema({
     username:{
         type: String,
         unique: true,
@@ -25,9 +25,21 @@ const userSchema= new mongoose.Schema({
     },
     role:{
         type: String,
-        default: "user",
-        enum:["user","admin"]
+        default: "customer",
+        enum:["user","customer","provider","admin"]
     },
+    walletBalance: {
+        type: Number,
+        default: 0,
+        min: 0
+    },
+    walletOperations: [{
+        idempotencyKey: { type: String, required: true },
+        type: { type: String, enum: ["top_up", "booking_payment"], required: true },
+        amount: { type: Number, required: true },
+        bookingId: { type: mongoose.Schema.Types.ObjectId, ref: "Booking" },
+        createdAt: { type: Date, default: Date.now }
+    }],
     cart:[{
         product:{
             type:mongoose.Schema.Types.ObjectId,

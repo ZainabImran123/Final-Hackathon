@@ -1,9 +1,4 @@
-import dns from "node:dns"
 import mongoose from "mongoose"
-
-if (process.env.NODE_ENV !== "production") {
-  dns.setServers(["1.1.1.1", "8.8.8.8"])
-}
 
 let connectionPromise
 

@@ -1,0 +1,52 @@
+.motion-shimmer {
+  background-image: linear-gradient(
+    100deg,
+    transparent 25%,
+    rgb(255 255 255 / 48%) 48%,
+    transparent 70%
+  );
+  background-size: 220% 100%;
+  animation: motion-shimmer 1.6s ease-in-out infinite;
+}
+
+.motion-float {
+  animation: motion-float 5s ease-in-out infinite;
+}
+
+.motion-pulse {
+  animation: motion-pulse 2.4s ease-in-out infinite;
+}
+
+.motion-gradient {
+  background-size: 180% 180%;
+  animation: motion-gradient 12s ease-in-out infinite;
+}
+
+@keyframes motion-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -120% 0; }
+}
+
+@keyframes motion-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-7px); }
+}
+
+@keyframes motion-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .76; }
+}
+
+@keyframes motion-gradient {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-shimmer,
+  .motion-float,
+  .motion-pulse,
+  .motion-gradient {
+    animation: none !important;
+  }
+}

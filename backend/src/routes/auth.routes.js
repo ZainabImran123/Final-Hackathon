@@ -6,17 +6,28 @@ import {
     loginUser,
     logoutUser,
     loginWithGoogle,
+    getCurrentUser,
 } from "../controllers/auth.controller.js";
+import { authenticateToken } from "../middlewares/auth.middleware.js";
 
 const router = express.Router();
+const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
+const googleConfigured = (req, res, next) => {
+    if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET || !process.env.GOOGLE_CALLBACK_URL) {
+        return res.status(503).json({ message: "Google sign-in is not configured on the server yet." });
+    }
+    return next();
+};
 
 router.post("/register", registerUser);
 router.post("/login", loginUser);
 router.post("/google", loginWithGoogle);
 router.post("/logout", logoutUser);
+router.get("/me", authenticateToken, getCurrentUser);
 
 router.get(
     "/google",
+    googleConfigured,
     passport.authenticate("google", {
         scope: ["profile", "email"],
         prompt: "select_account",
@@ -26,12 +37,13 @@ router.get(
 
 router.get(
     "/google/callback",
+    googleConfigured,
     passport.authenticate("google", {
-        failureRedirect: `${process.env.CLIENT_URL}/login?error=google_auth_failed`,
+        failureRedirect: `${clientUrl}/?error=google_auth_failed`,
         session: false,
     }),
     (req, res) => {
-        const token = jwt.sign({ id: req.user._id }, process.env.JWT_SECRET, {
+        const token = jwt.sign({ id: req.user._id, role: req.user.role }, process.env.JWT_SECRET, {
             expiresIn: "7d",
         });
 
@@ -42,7 +54,7 @@ router.get(
             maxAge: 7 * 24 * 60 * 60 * 1000,
         });
 
-        res.redirect(`${process.env.CLIENT_URL}/dashboard`);
+        res.redirect(`${clientUrl}/dashboard`);
     }
 );
 
